@@ -1,0 +1,30 @@
+# Android/Gradle
+.gradle/
+**/.gradle/
+**/build/
+**/.idea/
+**/local.properties
+*.iml
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Models and generated test artifacts
+*.pt
+*.onnx
+release/*/
+sessions/
+*.log
+*.pid
+edgeai-screen.png
+edgeai-live.png
+edgeai-after-stop.png
+edgeai-stopped.png
+edgeai_yolo_session_*.csv
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.vscode/

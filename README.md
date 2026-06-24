@@ -1,0 +1,80 @@
+# EdgeAI YOLO
+
+Android-to-edge face detection for Wi-Fi/LAN setup checks and measured 5G
+cellular tests.
+
+The Android phone captures camera frames and sends JPEG images directly to a
+Python YOLO server running on an NVIDIA/DGX system. The app displays
+`FACE_PRESENT` or `FACE_NOT_PRESENT`, reports latency, and saves a CSV for each
+completed run.
+
+This repository intentionally contains one mobile app and one compatible
+server. It does not use Expo Go, React Native, Node.js, a PC hotspot, or
+synthetic detections.
+
+## Architecture
+
+```text
+Android phone
+  camera -> JPEG -> TCP port 8900
+                         |
+                         v
+                 NVIDIA / DGX Spark
+                 YOLO face inference
+                         |
+                         v
+Android phone <- face count + server timings
+```
+
+The phone supports two network paths:
+
+- `Wi-Fi / LAN setup`: prove the app and server work before the lab run.
+- `5G cellular test`: bind the app to Android's cellular network for the
+  measured test.
+
+## Repository Layout
+
+- `android/EdgeAiYolo`: native Kotlin Android Studio project.
+- `server`: Python TCP YOLO face server and DGX scripts.
+- `START_HERE.md`: role split for the handoff package.
+- `VALIDATION.md`: physical-device and real-model validation record.
+- `BARUCH_TEST_GUIDE.md`: tester-only phone instructions.
+- `DGX_OPERATOR_GUIDE.md`: server setup and verification.
+- `docs/LATENCY_METRICS.md`: CSV field definitions.
+- `docs/RELEASE_CHECKLIST.md`: maintainer handoff checklist.
+
+## Tester Requirements
+
+Baruch needs only:
+
+1. An Android 8 or newer phone with a camera and the lab SIM/eSIM.
+2. The supplied `edgeai-yolo-1.0.0-test.apk`.
+3. The DGX server IP address and TCP port, normally `8900`.
+
+Baruch does not need Expo Go, Node.js, Android Studio, Python, or source code.
+
+## Developer Build
+
+Open `android/EdgeAiYolo` in Android Studio, allow Gradle sync to complete, and
+run the `app` configuration on a connected phone.
+
+Command-line debug build:
+
+```powershell
+cd android\EdgeAiYolo
+.\gradlew.bat assembleDebug
+```
+
+The APK is created under:
+
+```text
+android/EdgeAiYolo/app/build/outputs/apk/debug/app-debug.apk
+```
+
+Debug APKs are appropriate for controlled internal testing. A separately
+managed release signing key is required before public distribution.
+
+## Start Here
+
+- Phone tester: [BARUCH_TEST_GUIDE.md](BARUCH_TEST_GUIDE.md)
+- DGX operator: [DGX_OPERATOR_GUIDE.md](DGX_OPERATOR_GUIDE.md)
