@@ -54,7 +54,7 @@ Baruch needs only:
 
 1. An Android 8 or newer phone with a camera and the lab SIM/eSIM.
 2. `edgeai-yolo-1.1.1-test.apk` from the
-   [v1.1.0 release](https://github.com/SamioVirus/EdgeAi_Yolo/releases/tag/v1.1.1).
+   [v1.1.1 release](https://github.com/SamioVirus/EdgeAi_Yolo/releases/tag/v1.1.1).
 3. The DGX server IP address and TCP port, normally `8900`.
 4. A DGX running **protocol 2** on every port under test. Confirm with
    `python smoke_test.py <host> --port <port>`.
