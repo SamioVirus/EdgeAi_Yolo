@@ -12,11 +12,13 @@ import numpy as np
 import torch
 from ultralytics import YOLO
 
-from face_flag_tcp import recv_message, send_message
+from face_flag_tcp import recv_message_timed, send_message
 
 
 MODEL_URL = "https://github.com/akanametov/yolo-face/releases/download/1.0.0/yolov10n-face.pt"
-PROTOCOL_VERSION = 1
+# v2 adds the optional upload_ack phase and the echo request type. v1 clients
+# that never set "want_ack" keep working unchanged.
+PROTOCOL_VERSION = 2
 
 
 def parse_args() -> argparse.Namespace:
@@ -65,12 +67,16 @@ class InferenceServer:
         )
 
     def handle_client(self, conn: socket.socket, addr: tuple[str, int]) -> None:
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        # Per-connection, not on self: handle_client runs on one thread per client.
+        prev_response_write_ms = 0.0
         with conn:
             print(f"Client connected: {addr[0]}:{addr[1]}", flush=True)
             while True:
                 try:
-                    request, image_bytes = recv_message(conn)
+                    request, image_bytes, recv_timing = recv_message_timed(conn)
                     request_type = request.get("type")
+
                     if request_type == "ping":
                         send_message(
                             conn,
@@ -83,17 +89,52 @@ class InferenceServer:
                             },
                         )
                         continue
+
+                    if request_type == "clocksync":
+                        # NTP-style four-stamp exchange. t2 is when the request
+                        # fully landed, t3 when the reply leaves. The client
+                        # pairs these with its own t1/t4 to estimate the offset
+                        # between the two clocks, which is what makes a true
+                        # one-way uplink measurement possible.
+                        send_message(
+                            conn,
+                            {
+                                "ok": True,
+                                "type": "clocksync_reply",
+                                "t1": request.get("t1", 0),
+                                "t2": recv_timing.last_byte_ns,
+                                "t3": time.perf_counter_ns(),
+                            },
+                        )
+                        continue
+
+                    if request_type == "echo":
+                        # Transport probe. Reply as soon as the payload has fully
+                        # landed, with zero processing in between, so the client
+                        # measures pure path behaviour for a payload of this size.
+                        response_bytes = int(request.get("response_bytes", 0))
+                        if not 0 <= response_bytes <= 8 * 1024 * 1024:
+                            send_message(conn, {"ok": False, "error": "response_bytes out of range"})
+                            continue
+                        send_message(
+                            conn,
+                            {
+                                "ok": True,
+                                "type": "echo_reply",
+                                "seq": request.get("seq", 0),
+                                "request_bytes": recv_timing.total_bytes,
+                                "payload_recv_ms": recv_timing.payload_recv_ms,
+                                "idle_wait_ms": recv_timing.idle_wait_ms,
+                            },
+                            b"\0" * response_bytes,
+                        )
+                        continue
+
                     if request_type != "infer":
                         send_message(conn, {"ok": False, "error": "Unsupported request type"})
                         continue
                     if not image_bytes:
                         send_message(conn, {"ok": False, "error": "Inference request has no JPEG image"})
-                        continue
-
-                    frame_array = np.frombuffer(image_bytes, dtype=np.uint8)
-                    frame = cv2.imdecode(frame_array, cv2.IMREAD_COLOR)
-                    if frame is None:
-                        send_message(conn, {"ok": False, "error": "Could not decode JPEG frame"})
                         continue
 
                     conf = float(request.get("conf", 0.35))
@@ -104,8 +145,39 @@ class InferenceServer:
                     if not 160 <= imgsz <= 1280:
                         send_message(conn, {"ok": False, "error": "imgsz must be between 160 and 1280"})
                         continue
-                    started = time.perf_counter()
+
+                    # Phase 1: tell the client the upload is complete, before any
+                    # decoding or inference. This splits "time to get the bytes
+                    # there" from "time to process them" without needing the phone
+                    # and the server to share a clock.
+                    if request.get("want_ack"):
+                        send_message(
+                            conn,
+                            {
+                                "ok": True,
+                                "type": "upload_ack",
+                                "client_frame": request.get("client_frame", 0),
+                                "request_bytes": recv_timing.total_bytes,
+                                "payload_recv_ms": recv_timing.payload_recv_ms,
+                                "idle_wait_ms": recv_timing.idle_wait_ms,
+                                # Server-clock arrival stamp of the last payload
+                                # byte. The client converts this to its own clock
+                                # to get true one-way uplink.
+                                "recv_last_byte_ns": recv_timing.last_byte_ns,
+                            },
+                        )
+
+                    decode_started = time.perf_counter()
+                    frame_array = np.frombuffer(image_bytes, dtype=np.uint8)
+                    frame = cv2.imdecode(frame_array, cv2.IMREAD_COLOR)
+                    decode_finished = time.perf_counter()
+                    if frame is None:
+                        send_message(conn, {"ok": False, "error": "Could not decode JPEG frame"})
+                        continue
+
+                    lock_started = time.perf_counter()
                     with self.model_lock:
+                        predict_started = time.perf_counter()
                         result = self.model.predict(
                             frame,
                             conf=conf,
@@ -115,29 +187,54 @@ class InferenceServer:
                             half=self.use_half,
                             max_det=self.max_det,
                         )[0]
-                    finished = time.perf_counter()
+                        predict_finished = time.perf_counter()
 
+                    build_started = predict_finished
                     boxes = result.boxes
                     face_count = 0 if boxes is None or boxes.cls is None else len(boxes.cls)
                     xyxy = []
                     if boxes is not None and boxes.xyxy is not None and len(boxes.xyxy) > 0:
                         xyxy = boxes.xyxy.cpu().tolist()
                     speed = result.speed or {}
+                    frame_h, frame_w = frame.shape[:2]
+                    payload = {
+                        "ok": True,
+                        "type": "result",
+                        "client_frame": request.get("client_frame", 0),
+                        "face_count": face_count,
+                        "boxes_xyxy": xyxy,
+                        "preprocess_ms": float(speed.get("preprocess", 0.0)),
+                        "inference_ms": float(speed.get("inference", 0.0)),
+                        "postprocess_ms": float(speed.get("postprocess", 0.0)),
+                        # Kept for continuity with v1 logs: model predict only.
+                        "server_wall_ms": (predict_finished - predict_started) * 1000.0,
+                        # v2 decomposition. Note server_process_ms starts at
+                        # decode (so it excludes the ack write that precedes it)
+                        # and ends when this dict is built (so it excludes
+                        # json.dumps and the socket write, which are reported on
+                        # the next response as prev_response_write_ms).
+                        "jpeg_receive_span_ms": recv_timing.payload_recv_ms,
+                        "jpeg_decode_ms": (decode_finished - decode_started) * 1000.0,
+                        "model_queue_ms": (predict_started - lock_started) * 1000.0,
+                        "predict_ms": (predict_finished - predict_started) * 1000.0,
+                        "decoded_width": int(frame_w),
+                        "decoded_height": int(frame_h),
+                        "jpeg_bytes_received": len(image_bytes),
+                        # How long the *previous* response took to hand to the
+                        # kernel. Non-zero here means the downlink is backing up.
+                        "prev_response_write_ms": prev_response_write_ms,
+                        "device": self.device,
+                        "model": self.model_path.name,
+                    }
+                    build_finished = time.perf_counter()
+                    # Building the result dict, not JSON serialisation -- the
+                    # json.dumps happens inside send_message below.
+                    payload["response_build_ms"] = (build_finished - build_started) * 1000.0
+                    payload["server_process_ms"] = (build_finished - decode_started) * 1000.0
 
-                    send_message(
-                        conn,
-                        {
-                            "ok": True,
-                            "face_count": face_count,
-                            "boxes_xyxy": xyxy,
-                            "preprocess_ms": float(speed.get("preprocess", 0.0)),
-                            "inference_ms": float(speed.get("inference", 0.0)),
-                            "postprocess_ms": float(speed.get("postprocess", 0.0)),
-                            "server_wall_ms": (finished - started) * 1000.0,
-                            "device": self.device,
-                            "model": self.model_path.name,
-                        },
-                    )
+                    write_started = time.perf_counter()
+                    send_message(conn, payload)
+                    prev_response_write_ms = (time.perf_counter() - write_started) * 1000.0
                 except ConnectionError:
                     break
                 except Exception as exc:

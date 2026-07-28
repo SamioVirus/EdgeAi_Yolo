@@ -28,10 +28,12 @@ problems.
 4. Enter the DGX IP address in **Server IP / host**.
 5. Leave **Port** set to `8900` unless the operator gives another port.
 6. Leave the initial test settings at:
+   - Input source: `Live camera`
    - Send FPS: `10`
    - YOLO image size: `320`
    - Confidence threshold: `0.35`
    - JPEG quality: `85`
+   - Upload long edge: `0` (no downscale, matches the July 10 runs)
 7. Choose **Camera: Front** for a simple face test.
 8. Tap **Start**.
 9. Confirm the app shows:
@@ -63,18 +65,93 @@ If Wi-Fi/LAN succeeds but 5G fails, report that exact result. It usually means
 the cellular lab path cannot route to the DGX IP/port; reinstalling the app will
 not fix that network condition.
 
-## 4. Read or Send the Results
+## 4. Run the Transport Probe
+
+Do this **before** drawing any conclusion from a camera session. The probe sends
+fixed-size payloads on the same socket and port as a real run, with no camera and
+no inference involved, so it measures the path by itself.
+
+1. Make sure a session is stopped.
+2. Tap **Run transport probe**.
+3. Leave the phone alone for about 90 seconds. Progress appears in the status
+   line.
+4. It saves `edgeai_transport_probe_<timestamp>.csv`.
+
+It sweeps payload sizes 0/32/64/128/256 KB against idle gaps of
+0/25/50/100/250/500/1000 ms. That separates four things a ping cannot:
+
+- fixed path cost (the intercept at 0 KB, 0 ms idle)
+- uplink throughput (the slope against payload size)
+- idle or DRX wake-up penalty (the rise with idle gap)
+- server processing (excluded by construction — the probe does none)
+
+This is the measurement to run first in a live session with the lab.
+
+## 5. Run the Video Replay Comparison
+
+This is the cleanest local-versus-cloud test, because both runs send **exactly
+the same bytes**. The camera and the scene are removed as variables entirely.
+
+Record one 30-second clip and reuse it for every run:
+
+- 0–10 s: no face
+- 10–20 s: face present
+- 20–30 s: no face
+
+Then:
+
+1. Set **Input source** to `Upload face video`.
+2. Tap **Choose video file** and pick the clip.
+3. Tap **Start**. It shows `Preparing video...` while it decodes and encodes
+   every frame up front — that work is deliberately kept outside the measurement.
+4. It then replays the cached frames and stops on its own at the end.
+5. Repeat against the other port without changing anything else.
+
+Re-pick the file if you restart the app; the selection is not saved.
+
+Check that `state` flips to `FACE_PRESENT` around `source_video_ms` 10000 and
+back around 20000. If it does, the pipeline is behaving on known input.
+
+## 6. Run the Payload Comparison
+
+Repeat the 1-minute 5G run twice, changing only **Upload long edge**:
+
+- `0` — uploads the full camera frame, as in July
+- `320` — downscales before encoding
+
+The server resizes to `imgsz` before inference anyway, so anything above that is
+paid for on the uplink and then discarded. Compare `jpeg_bytes` and
+`upload_ack_ms` between the two runs.
+
+If `jpeg_bytes` is far larger than expected for the resolution, the cause is
+usually scene noise in dim lighting rather than resolution. Try JPEG quality 65
+and 50 as well, and note the lighting.
+
+## 7. Read or Send the Results
 
 - Tap **View last log** to read the newest CSV in the app.
 - Tap **Export last log** to send the CSV by email, Drive, or another Android
   share target.
 
-The most important values are:
+**The number this whole exercise exists to produce:**
 
-- `total_ms`: JPEG encode time plus full TCP request/response time.
-- `round_trip_ms`: full TCP request/response time.
-- `inference_ms`: YOLO model inference time on the server.
-- `server_wall_ms`: total server time around YOLO processing.
+- `uplink_one_way_ms` — how long a frame takes to get from the phone to the DGX.
+  Always quote it with `clock_sync_rtt_ms / 2` as the uncertainty. The app shows
+  it live as `PHONE -> DGX one way`.
+
+Supporting values:
+
+- `capture_to_result_ms`: sensor to result in hand. Full user-visible latency.
+- `upload_ack_ms`: upper bound on uplink — it also contains the ack coming back.
+- `server_process_ms`: server decode through result build.
+- `response_read_ms`: result body read. Not the whole downlink.
+- `network_executor_queue_ms`: time waiting for the app's network thread. Should
+  be near zero; if it is not, the app is queueing and everything else is suspect.
+- `jpeg_bytes` with `sent_width`/`sent_height`: what was actually on the wire.
+
+`request_response_ms` replaces the old `round_trip_ms`. Same measurement point,
+more accurate name — it was never a network-only round trip. Full column
+reference is in `docs/LATENCY_METRICS.md`.
 
 ## What to Report
 
@@ -85,5 +162,17 @@ Send these details with the CSV:
 - Wi-Fi/LAN or 5G cellular
 - server IP and port
 - test start time and duration
+- input source used, and the clip filename if replaying video
+- lighting conditions (this affects JPEG size a lot)
 - whether face state changed correctly
 - screenshot of any error
+
+## Run Order for the Live Session
+
+1. Operator ping on the same 5-tuple, recorded.
+2. Transport probe, both ports.
+3. Live camera, `Upload long edge = 0` — the July-comparable baseline.
+4. Live camera, `Upload long edge = 320`, quality 65.
+5. Video replay of the fixed clip, port 8900 then port 9000.
+
+Steps 2 and 5 are the ones that isolate the path; do not skip them.

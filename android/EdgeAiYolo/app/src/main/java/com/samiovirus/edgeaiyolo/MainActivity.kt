@@ -5,20 +5,27 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.graphics.YuvImage
+import android.media.MediaMetadataRetriever
 import android.net.ConnectivityManager
+import android.net.Uri
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Bundle
 import android.os.Environment
+import android.os.SystemClock
 import android.text.InputType
 import android.util.Size
 import android.view.Gravity
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -31,6 +38,8 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
@@ -60,6 +69,14 @@ class MainActivity : ComponentActivity() {
     private lateinit var imgszInput: EditText
     private lateinit var confInput: EditText
     private lateinit var jpegInput: EditText
+    private lateinit var sendSizeInput: EditText
+    private lateinit var probeButton: Button
+    private lateinit var replayImage: ImageView
+    private lateinit var inputSourceGroup: RadioGroup
+    private lateinit var liveCameraButton: RadioButton
+    private lateinit var uploadedVideoButton: RadioButton
+    private lateinit var inputSourceHintText: TextView
+    private lateinit var pickVideoButton: Button
     private lateinit var networkModeGroup: RadioGroup
     private lateinit var wifiPcModeButton: RadioButton
     private lateinit var fiveGModeButton: RadioButton
@@ -73,11 +90,22 @@ class MainActivity : ComponentActivity() {
 
     private val cameraExecutor = Executors.newSingleThreadExecutor()
     private val networkExecutor = Executors.newSingleThreadExecutor()
+    private val replayExecutor = Executors.newSingleThreadExecutor()
     private val inFlight = AtomicBoolean(false)
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) startSession() else toast("Camera permission is required")
+    }
+    private val videoPicker = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            selectedVideoUri = uri
+            selectedVideoName = queryDisplayName(uri)
+            videoFrames = emptyList()
+            updateInputSourceHint()
+        }
     }
 
     private var cameraProvider: ProcessCameraProvider? = null
@@ -91,6 +119,12 @@ class MainActivity : ComponentActivity() {
     private var frameIndex = 0L
     private var skippedThrottle = 0L
     private var skippedBusy = 0L
+    private var loggedSkippedThrottle = 0L
+    private var loggedSkippedBusy = 0L
+    private var probeRunning = false
+    private var selectedVideoUri: Uri? = null
+    private var selectedVideoName: String = ""
+    private var videoFrames: List<VideoFrame> = emptyList()
     private var lastLogFile: File? = null
     private val latenciesMs = mutableListOf<Double>()
     private val logRows = StringBuilder()
@@ -107,6 +141,7 @@ class MainActivity : ComponentActivity() {
         stopSession()
         cameraExecutor.shutdown()
         networkExecutor.shutdown()
+        replayExecutor.shutdown()
         super.onDestroy()
     }
 
@@ -121,6 +156,39 @@ class MainActivity : ComponentActivity() {
         imgszInput = editText("YOLO imgsz", "320", InputType.TYPE_CLASS_NUMBER)
         confInput = editText("Confidence", "0.35", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
         jpegInput = editText("JPEG quality", "85", InputType.TYPE_CLASS_NUMBER)
+        // Defaults to 0 so a fresh install reproduces the July baseline; the
+        // guide asks for an explicit second run at 320 to compare against it.
+        sendSizeInput = editText("Upload long edge", "0", InputType.TYPE_CLASS_NUMBER)
+        probeButton = Button(this).apply {
+            text = "Run transport probe"
+            setOnClickListener { startTransportProbe() }
+        }
+        replayImage = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            visibility = android.view.View.GONE
+        }
+        liveCameraButton = RadioButton(this).apply {
+            id = android.view.View.generateViewId()
+            text = InputSource.LIVE_CAMERA.label
+        }
+        uploadedVideoButton = RadioButton(this).apply {
+            id = android.view.View.generateViewId()
+            text = InputSource.UPLOADED_VIDEO.label
+        }
+        inputSourceGroup = RadioGroup(this).apply {
+            orientation = RadioGroup.HORIZONTAL
+            addView(liveCameraButton, RadioGroup.LayoutParams(0, RadioGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(uploadedVideoButton, RadioGroup.LayoutParams(0, RadioGroup.LayoutParams.WRAP_CONTENT, 1f))
+            setOnCheckedChangeListener { _, _ -> updateInputSourceHint() }
+        }
+        inputSourceHintText = TextView(this).apply {
+            textSize = 13f
+            setPadding(12, 0, 12, 6)
+        }
+        pickVideoButton = Button(this).apply {
+            text = "Choose video file"
+            setOnClickListener { videoPicker.launch("video/*") }
+        }
         wifiPcModeButton = RadioButton(this).apply {
             id = android.view.View.generateViewId()
             text = NetworkMode.WIFI_LAN.label
@@ -176,6 +244,14 @@ class MainActivity : ComponentActivity() {
                 labeledField("Port", portInput)
             ))
             addView(TextView(this@MainActivity).apply {
+                text = "Input source"
+                textSize = 14f
+                setPadding(12, 8, 12, 0)
+            })
+            addView(inputSourceGroup)
+            addView(inputSourceHintText)
+            addView(pickVideoButton)
+            addView(TextView(this@MainActivity).apply {
                 text = "Network path"
                 textSize = 14f
                 setPadding(12, 8, 12, 0)
@@ -190,16 +266,29 @@ class MainActivity : ComponentActivity() {
                 labeledField("Confidence threshold", confInput),
                 labeledField("JPEG quality", jpegInput)
             ))
+            addView(labeledField("Upload long edge (px, 0 = no downscale)", sendSizeInput))
             addView(flipCameraButton)
             addView(row(startStopButton, exportButton))
             addView(viewLogButton)
+            addView(probeButton)
             addView(statusText)
             addView(metricsText)
         }
 
+        val viewport = FrameLayout(this).apply {
+            addView(previewView, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            ))
+            addView(replayImage, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            ))
+        }
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(previewView, LinearLayout.LayoutParams(
+            addView(viewport, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
                 1f
@@ -253,6 +342,7 @@ class MainActivity : ComponentActivity() {
         imgszInput.setText(prefs.getString("imgsz", imgszInput.text.toString()))
         confInput.setText(prefs.getString("conf", confInput.text.toString()))
         jpegInput.setText(prefs.getString("jpeg", jpegInput.text.toString()))
+        sendSizeInput.setText(prefs.getString("send_long_edge", sendSizeInput.text.toString()))
         val mode = prefs.getString("network_mode", null)?.let { NetworkMode.fromPrefValue(it) }
             ?: if (prefs.contains("cellular_only") && prefs.getBoolean("cellular_only", true)) {
                 NetworkMode.FIVE_G_CELLULAR
@@ -260,6 +350,15 @@ class MainActivity : ComponentActivity() {
                 DEFAULT_NETWORK_MODE
         }
         setNetworkMode(mode)
+        val source = prefs.getString("input_source", null)?.let { InputSource.fromPrefValue(it) }
+            ?: InputSource.LIVE_CAMERA
+        inputSourceGroup.check(
+            when (source) {
+                InputSource.LIVE_CAMERA -> liveCameraButton.id
+                InputSource.UPLOADED_VIDEO -> uploadedVideoButton.id
+            }
+        )
+        updateInputSourceHint()
         selectedCamera = prefs.getString("camera_lens", null)?.let { CameraLens.fromPrefValue(it) }
             ?: CameraLens.BACK
         updateCameraButton()
@@ -274,6 +373,8 @@ class MainActivity : ComponentActivity() {
             .putString("imgsz", imgszInput.text.toString().trim())
             .putString("conf", confInput.text.toString().trim())
             .putString("jpeg", jpegInput.text.toString().trim())
+            .putString("send_long_edge", sendSizeInput.text.toString().trim())
+            .putString("input_source", selectedInputSource().prefValue)
             .putString("network_mode", mode.prefValue)
             .putBoolean("cellular_only", mode.requiresCellular)
             .putString("camera_lens", selectedCamera.prefValue)
@@ -281,11 +382,50 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun ensurePermissionThenStart() {
+        // Video replay never touches the camera, so it needs no camera permission.
+        if (selectedInputSource() == InputSource.UPLOADED_VIDEO) {
+            startSession()
+            return
+        }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             startSession()
         } else {
             permissionLauncher.launch(Manifest.permission.CAMERA)
         }
+    }
+
+    private fun selectedInputSource(): InputSource {
+        return if (inputSourceGroup.checkedRadioButtonId == uploadedVideoButton.id) {
+            InputSource.UPLOADED_VIDEO
+        } else {
+            InputSource.LIVE_CAMERA
+        }
+    }
+
+    private fun updateInputSourceHint() {
+        val source = selectedInputSource()
+        pickVideoButton.visibility = if (source == InputSource.UPLOADED_VIDEO) {
+            android.view.View.VISIBLE
+        } else {
+            android.view.View.GONE
+        }
+        inputSourceHintText.text = when (source) {
+            InputSource.LIVE_CAMERA ->
+                "Uses the phone camera. Frame content differs between runs."
+            InputSource.UPLOADED_VIDEO -> {
+                val chosen = if (selectedVideoName.isBlank()) "no file chosen" else selectedVideoName
+                "Replays identical frames on every run, so local and cloud are " +
+                    "compared on the same bytes. Selected: $chosen"
+            }
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String {
+        contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+            if (index >= 0 && cursor.moveToFirst()) return cursor.getString(index) ?: uri.lastPathSegment.orEmpty()
+        }
+        return uri.lastPathSegment.orEmpty()
     }
 
     private fun startSession() {
@@ -317,6 +457,10 @@ class MainActivity : ComponentActivity() {
         inFlight.set(false)
         cameraProvider?.unbindAll()
         cameraProvider = null
+        // Free the cached JPEGs; the replay loop exits on its own via `running`.
+        videoFrames = emptyList()
+        replayImage.setImageDrawable(null)
+        replayImage.visibility = android.view.View.GONE
         networkExecutor.execute {
             client?.close()
             client = null
@@ -381,7 +525,11 @@ class MainActivity : ComponentActivity() {
                             "${config.networkMode.label}: connected to ${config.host}:${config.port}\n" +
                                 "Model ${serverInfo.model} on ${serverInfo.device}"
                         )
-                        startCamera(config)
+                        if (config.inputSource == InputSource.UPLOADED_VIDEO) {
+                            prepareVideoThenReplay(config)
+                        } else {
+                            startCamera(config)
+                        }
                     }
                 }
             } catch (exc: Exception) {
@@ -394,6 +542,156 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Decodes and JPEG-encodes the whole clip *before* any measurement starts.
+     *
+     * Doing the work up front is the point: video decode and JPEG compression
+     * stay entirely outside the measured window, so replay swaps only the frame
+     * source and leaves the transport path untouched.
+     */
+    private fun prepareVideoThenReplay(config: SessionConfig) {
+        val uri = selectedVideoUri
+        if (uri == null) {
+            stopSession("No video selected")
+            return
+        }
+        replayImage.visibility = android.view.View.VISIBLE
+        setStatus("Preparing video...")
+        replayExecutor.execute {
+            val prepared = try {
+                decodeVideoFrames(config, uri) { done, total ->
+                    runOnUiThread { setStatus("Preparing video... $done/$total frames") }
+                }
+            } catch (exc: Exception) {
+                runOnUiThread { stopSession("Video decode failed: ${exc.message}") }
+                return@execute
+            }
+            if (prepared.isEmpty()) {
+                runOnUiThread { stopSession("No frames decoded from video") }
+                return@execute
+            }
+            videoFrames = prepared
+            runOnUiThread {
+                if (running) setStatus("Replaying ${prepared.size} frames at ${config.sendFps} fps")
+            }
+            replayFrames(config, prepared)
+        }
+    }
+
+    private fun decodeVideoFrames(
+        config: SessionConfig,
+        uri: Uri,
+        onProgress: (Int, Int) -> Unit
+    ): List<VideoFrame> {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(this, uri)
+            val durationMs = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 0L
+            val stepMs = (1000L / config.sendFps).coerceAtLeast(1L)
+            val expected = ((durationMs / stepMs).toInt() + 1).coerceAtMost(MAX_VIDEO_FRAMES)
+            val frames = ArrayList<VideoFrame>(expected)
+            var positionMs = 0L
+            while (positionMs < durationMs && frames.size < MAX_VIDEO_FRAMES && running) {
+                val bitmap = retriever.getFrameAtTime(
+                    positionMs * 1000L,
+                    MediaMetadataRetriever.OPTION_CLOSEST
+                )
+                if (bitmap != null) {
+                    frames.add(VideoFrame(bitmapToJpeg(bitmap, config), positionMs))
+                    bitmap.recycle()
+                    onProgress(frames.size, expected)
+                }
+                positionMs += stepMs
+            }
+            return frames
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    /** Same downscale rule and JPEG quality as the live path, so payloads match. */
+    private fun bitmapToJpeg(bitmap: Bitmap, config: SessionConfig): EncodedFrame {
+        val longEdge = maxOf(bitmap.width, bitmap.height)
+        val scale = if (config.sendLongEdge in 1 until longEdge) {
+            config.sendLongEdge.toDouble() / longEdge
+        } else {
+            1.0
+        }
+        val width = ((bitmap.width * scale).toInt() / 2 * 2).coerceAtLeast(2)
+        val height = ((bitmap.height * scale).toInt() / 2 * 2).coerceAtLeast(2)
+        val scaled = if (width != bitmap.width || height != bitmap.height) {
+            Bitmap.createScaledBitmap(bitmap, width, height, true)
+        } else {
+            bitmap
+        }
+        val stream = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, config.jpegQuality, stream)
+        if (scaled !== bitmap) scaled.recycle()
+        return EncodedFrame(stream.toByteArray(), width, height)
+    }
+
+    /**
+     * Sends the cached frames on a monotonic schedule, dropping rather than
+     * queueing when a request is still in flight, exactly as the live path does.
+     */
+    private fun replayFrames(config: SessionConfig, frames: List<VideoFrame>) {
+        val intervalMs = (1000L / config.sendFps).coerceAtLeast(1L)
+        var dueAt = SystemClock.elapsedRealtime()
+        for ((index, frame) in frames.withIndex()) {
+            if (!running) return
+            dueAt += intervalMs
+            val waitMs = dueAt - SystemClock.elapsedRealtime()
+            if (waitMs > 0) {
+                try {
+                    Thread.sleep(waitMs)
+                } catch (exc: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return
+                }
+            } else {
+                skippedThrottle += 1
+            }
+            if (!running) return
+            if (!inFlight.compareAndSet(false, true)) {
+                skippedBusy += 1
+                continue
+            }
+            val throttleDelta = skippedThrottle - loggedSkippedThrottle
+            val busyDelta = skippedBusy - loggedSkippedBusy
+            loggedSkippedThrottle = skippedThrottle
+            loggedSkippedBusy = skippedBusy
+            val currentFrame = ++frameIndex
+            runOnUiThread {
+                if (running) {
+                    replayImage.setImageBitmap(
+                        BitmapFactory.decodeByteArray(frame.encoded.bytes, 0, frame.encoded.bytes.size)
+                    )
+                }
+            }
+            submitFrame(
+                config = config,
+                frame = currentFrame,
+                captureWallMs = System.currentTimeMillis(),
+                encoded = frame.encoded,
+                sourceWidth = frame.encoded.width,
+                sourceHeight = frame.encoded.height,
+                // Decode and encode happened during preparation, outside the
+                // measured window, so there is no per-frame capture cost here.
+                cameraToAnalysisMs = 0.0,
+                encodeMs = 0.0,
+                videoPositionMs = frame.presentationMs,
+                videoFrameIndex = index.toLong(),
+                throttleAtSend = skippedThrottle,
+                busyAtSend = skippedBusy,
+                throttleDelta = throttleDelta,
+                busyDelta = busyDelta
+            )
+        }
+        runOnUiThread { if (running) stopSession("Replay complete") }
+    }
+
     private fun startCamera(config: SessionConfig) {
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
@@ -403,8 +701,19 @@ class MainActivity : ComponentActivity() {
             val preview = Preview.Builder().build().apply {
                 setSurfaceProvider(previewView.surfaceProvider)
             }
+            // setTargetResolution is only a hint and the old logs never recorded
+            // what the camera actually handed back, so the true analysis size was
+            // unknown. Pin it explicitly and log source_width/source_height too.
+            val resolutionSelector = ResolutionSelector.Builder()
+                .setResolutionStrategy(
+                    ResolutionStrategy(
+                        Size(640, 480),
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                    )
+                )
+                .build()
             val analysis = ImageAnalysis.Builder()
-                .setTargetResolution(Size(640, 480))
+                .setResolutionSelector(resolutionSelector)
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .build()
                 .apply {
@@ -445,9 +754,15 @@ class MainActivity : ComponentActivity() {
         lastSentNs = nowNs
         val currentFrame = ++frameIndex
         val captureWallMs = System.currentTimeMillis()
+        // How long the frame took to reach us from the sensor. CameraX stamps
+        // ImageInfo.timestamp on the elapsed-realtime clock.
+        val cameraToAnalysisMs =
+            (SystemClock.elapsedRealtimeNanos() - image.imageInfo.timestamp) / 1_000_000.0
+        val sourceWidth = image.width
+        val sourceHeight = image.height
         val encodeStartNs = System.nanoTime()
-        val jpegBytes = try {
-            imageToJpeg(image, config.jpegQuality)
+        val encoded = try {
+            imageToJpeg(image, config.jpegQuality, config.sendLongEdge)
         } catch (exc: Exception) {
             inFlight.set(false)
             postError("JPEG encode failed: ${exc.message}")
@@ -457,22 +772,90 @@ class MainActivity : ComponentActivity() {
         }
         val encodeMs = elapsedMs(encodeStartNs)
 
+        // Per-row deltas. The cumulative counters can only ever go up, so a
+        // rising total says nothing on its own; the delta is what shows whether
+        // the drop rate is stable or actually running away.
+        val throttleDelta = skippedThrottle - loggedSkippedThrottle
+        val busyDelta = skippedBusy - loggedSkippedBusy
+        loggedSkippedThrottle = skippedThrottle
+        loggedSkippedBusy = skippedBusy
+        val throttleAtSend = skippedThrottle
+        val busyAtSend = skippedBusy
+
+        submitFrame(
+            config = config,
+            frame = currentFrame,
+            captureWallMs = captureWallMs,
+            encoded = encoded,
+            sourceWidth = sourceWidth,
+            sourceHeight = sourceHeight,
+            cameraToAnalysisMs = cameraToAnalysisMs,
+            encodeMs = encodeMs,
+            videoPositionMs = -1L,
+            videoFrameIndex = -1L,
+            throttleAtSend = throttleAtSend,
+            busyAtSend = busyAtSend,
+            throttleDelta = throttleDelta,
+            busyDelta = busyDelta
+        )
+    }
+
+    /**
+     * The single send path. Live camera frames and replayed video frames both
+     * arrive here, so the only difference between the two modes is where the
+     * JPEG came from -- the socket, the timing points and the in-flight gate are
+     * identical. Caller must already hold the inFlight gate.
+     */
+    private fun submitFrame(
+        config: SessionConfig,
+        frame: Long,
+        captureWallMs: Long,
+        encoded: EncodedFrame,
+        sourceWidth: Int,
+        sourceHeight: Int,
+        cameraToAnalysisMs: Double,
+        encodeMs: Double,
+        videoPositionMs: Long,
+        videoFrameIndex: Long,
+        throttleAtSend: Long,
+        busyAtSend: Long,
+        throttleDelta: Long,
+        busyDelta: Long
+    ) {
+        val enqueueNs = System.nanoTime()
         networkExecutor.execute {
+            // Time this frame spent waiting for the network thread. The inFlight
+            // gate should keep this at ~0; logging it turns "there is no app
+            // queue" from an assertion into a measurement.
+            val networkExecutorQueueMs = (System.nanoTime() - enqueueNs) / 1_000_000.0
             try {
                 if (!running) return@execute
                 val activeClient = client ?: throw IOException("Not connected")
-                val response = activeClient.predict(currentFrame, config.imgsz, config.conf, jpegBytes)
+                val response = activeClient.predict(frame, config.imgsz, config.conf, encoded.bytes)
                 if (!running) return@execute
                 val totalMs = encodeMs + response.roundTripMs
+                val captureToResultMs =
+                    cameraToAnalysisMs + encodeMs + networkExecutorQueueMs + response.roundTripMs
                 runOnUiThread {
                     recordResult(
                         config = config,
-                        frame = currentFrame,
+                        frame = frame,
                         captureWallMs = captureWallMs,
-                        jpegBytes = jpegBytes.size,
+                        encoded = encoded,
+                        sourceWidth = sourceWidth,
+                        sourceHeight = sourceHeight,
+                        cameraToAnalysisMs = cameraToAnalysisMs,
                         encodeMs = encodeMs,
+                        networkExecutorQueueMs = networkExecutorQueueMs,
                         response = response,
-                        totalMs = totalMs
+                        totalMs = totalMs,
+                        captureToResultMs = captureToResultMs,
+                        videoPositionMs = videoPositionMs,
+                        videoFrameIndex = videoFrameIndex,
+                        throttleAtSend = throttleAtSend,
+                        busyAtSend = busyAtSend,
+                        throttleDelta = throttleDelta,
+                        busyDelta = busyDelta
                     )
                 }
             } catch (exc: Exception) {
@@ -489,19 +872,34 @@ class MainActivity : ComponentActivity() {
         config: SessionConfig,
         frame: Long,
         captureWallMs: Long,
-        jpegBytes: Int,
+        encoded: EncodedFrame,
+        sourceWidth: Int,
+        sourceHeight: Int,
+        cameraToAnalysisMs: Double,
         encodeMs: Double,
+        networkExecutorQueueMs: Double,
         response: InferenceResponse,
-        totalMs: Double
+        totalMs: Double,
+        captureToResultMs: Double,
+        videoPositionMs: Long,
+        videoFrameIndex: Long,
+        throttleAtSend: Long,
+        busyAtSend: Long,
+        throttleDelta: Long,
+        busyDelta: Long
     ) {
         if (!running) return
-        latenciesMs.add(totalMs)
+        // Percentiles track the same quantity the headline reports.
+        latenciesMs.add(captureToResultMs)
         val state = if (response.faceCount > 0) "FACE_PRESENT" else "FACE_NOT_PRESENT"
         logRows.append(
             listOf(
                 frame,
                 captureWallMs,
                 config.networkMode.prefValue,
+                config.inputSource.prefValue,
+                videoPositionMs,
+                videoFrameIndex,
                 selectedCamera.prefValue,
                 config.host,
                 config.port,
@@ -509,28 +907,61 @@ class MainActivity : ComponentActivity() {
                 config.imgsz,
                 config.conf,
                 config.jpegQuality,
-                jpegBytes,
+                config.sendLongEdge,
+                sourceWidth,
+                sourceHeight,
+                encoded.width,
+                encoded.height,
+                encoded.bytes.size,
+                format(cameraToAnalysisMs),
                 format(encodeMs),
+                format(networkExecutorQueueMs),
+                format(response.socketWriteFlushMs),
+                format(response.uplinkOneWayMs),
+                format(response.clockSyncRttMs),
+                format(response.uploadAckMs),
+                format(response.serverRecvSpanMs),
+                format(response.timeToFirstResponseByteMs),
+                format(response.postAckToFirstByteMs),
+                format(response.responseReadMs),
                 format(response.roundTripMs),
                 format(totalMs),
+                format(captureToResultMs),
                 response.faceCount,
                 state,
+                format(response.jpegDecodeMs),
+                format(response.modelQueueMs),
+                format(response.predictMs),
+                format(response.responseBuildMs),
+                format(response.serverProcessMs),
                 format(response.preprocessMs),
                 format(response.inferenceMs),
                 format(response.postprocessMs),
                 format(response.serverWallMs),
+                response.decodedWidth,
+                response.decodedHeight,
                 response.device,
                 response.model,
-                skippedThrottle,
-                skippedBusy
+                throttleAtSend,
+                busyAtSend,
+                throttleDelta,
+                busyDelta
             ).joinToString(",")
         ).append('\n')
 
         setStatus("$state faces=${response.faceCount}")
-        metricsText.text = "Total latency ${format(totalMs)} ms | P50 ${format(percentile(0.50))} ms | P95 ${format(percentile(0.95))} ms\n" +
-            "Network round trip ${format(response.roundTripMs)} ms | JPEG encode ${format(encodeMs)} ms\n" +
-            "Server wall ${format(response.serverWallMs)} ms | YOLO inference ${format(response.inferenceMs)} ms\n" +
-            "Skipped throttle=$skippedThrottle busy=$skippedBusy | device=${response.device}"
+        val oneWay = if (response.uplinkOneWayMs >= 0) {
+            "${format(response.uplinkOneWayMs)} ms (+/-${format(response.clockSyncRttMs / 2)})"
+        } else {
+            "n/a"
+        }
+        metricsText.text =
+            "PHONE -> DGX one way $oneWay\n" +
+            "End to end ${format(captureToResultMs)} ms | P50 ${format(percentile(0.50))} ms | P95 ${format(percentile(0.95))} ms\n" +
+            "Upload-to-ack ${format(response.uploadAckMs)} ms | ${encoded.bytes.size / 1024} KB @ ${encoded.width}x${encoded.height}\n" +
+            "Encode ${format(encodeMs)} ms | app queue ${format(networkExecutorQueueMs)} ms | body read ${format(response.responseReadMs)} ms\n" +
+            "Server process ${format(response.serverProcessMs)} ms | predict ${format(response.predictMs)} ms\n" +
+            "Skipped throttle=$throttleAtSend (+$throttleDelta) busy=$busyAtSend (+$busyDelta)"
     }
 
     private fun resetSessionLog(config: SessionConfig) {
@@ -538,13 +969,162 @@ class MainActivity : ComponentActivity() {
         frameIndex = 0L
         skippedThrottle = 0L
         skippedBusy = 0L
+        loggedSkippedThrottle = 0L
+        loggedSkippedBusy = 0L
         latenciesMs.clear()
         lastLogFile = null
         logRows.clear()
         logRows.append("# EdgeAI YOLO mobile session\n")
-        logRows.append("# app_version=${appVersionName()}\n")
+        logRows.append("# app_version=${appVersionName()}, schema=2\n")
         logRows.append("# endpoint=${config.host}:${config.port}, network_mode=${config.networkMode.prefValue}, cellular_only=${config.networkMode.requiresCellular}, camera=${selectedCamera.prefValue}\n")
-        logRows.append("frame,capture_wall_ms,network_mode,camera,host,port,send_fps,imgsz,conf,jpeg_quality,jpeg_bytes,encode_ms,round_trip_ms,total_ms,face_count,state,preprocess_ms,inference_ms,postprocess_ms,server_wall_ms,device,model,skipped_throttle,skipped_busy\n")
+        logRows.append("# source_mode=${config.inputSource.prefValue}, source_filename=${selectedVideoName.ifBlank { "n/a" }}\n")
+        logRows.append("# send_long_edge=${config.sendLongEdge}, jpeg_quality=${config.jpegQuality}, imgsz=${config.imgsz}\n")
+        logRows.append("# request_response_ms replaces v1 round_trip_ms (same measurement point, honest name)\n")
+        logRows.append(SESSION_CSV_HEADER)
+    }
+
+    /**
+     * Sweeps payload size against idle gap with no camera and no inference.
+     *
+     * Reading the resulting CSV:
+     *  - intercept at 0 KB with 0 ms idle  -> fixed path cost (routing, proxy, RTT)
+     *  - slope against request_kb          -> achievable uplink throughput
+     *  - rise with idle_gap_ms             -> idle/DRX wake-up cost, if any
+     *  - server_payload_recv_ms            -> uplink duration measured server-side
+     *
+     * That separates the four candidate explanations without needing a RAN trace,
+     * and it runs on the same socket and port as the real session.
+     */
+    private fun startTransportProbe() {
+        if (running) {
+            toast("Stop the session before running the probe")
+            return
+        }
+        if (probeRunning) {
+            toast("Probe already running")
+            return
+        }
+        val config = try {
+            readConfig()
+        } catch (exc: IllegalArgumentException) {
+            toast(exc.message ?: "Invalid settings")
+            return
+        }
+        savePrefs()
+        probeRunning = true
+        probeButton.isEnabled = false
+        setStatus("Transport probe starting...")
+
+        val runProbe = { network: Network? ->
+            networkExecutor.execute {
+                // Randomise the order. Running every 0 ms case first and every
+                // 1000 ms case last would confound idle gap with elapsed time,
+                // so drift, thermals or Wi-Fi power saving could masquerade as a
+                // clean idle penalty. The seed keeps the run reproducible.
+                val plan = ArrayList<Pair<Int, Long>>()
+                for (idleGapMs in PROBE_IDLE_GAPS_MS) {
+                    for (requestKb in PROBE_REQUEST_KB) {
+                        repeat(PROBE_REPEATS) { plan.add(requestKb to idleGapMs) }
+                    }
+                }
+                plan.shuffle(java.util.Random(PROBE_SEED))
+
+                val rows = StringBuilder()
+                rows.append("# EdgeAI transport probe\n")
+                rows.append("# app_version=${appVersionName()}\n")
+                rows.append("# endpoint=${config.host}:${config.port}, network_mode=${config.networkMode.prefValue}\n")
+                rows.append("# order=randomised, seed=$PROBE_SEED, samples=${plan.size}\n")
+                rows.append(PROBE_CSV_HEADER)
+                var probeClient: FaceFlagSocket? = null
+                try {
+                    val socketFactory = network?.socketFactory ?: SocketFactory.getDefault()
+                    probeClient = FaceFlagSocket(config.host, config.port, socketFactory)
+                    probeClient.connect()
+
+                    var sample = 0
+                    var lastResponseAt = SystemClock.elapsedRealtime()
+                    for ((requestKb, idleGapMs) in plan) {
+                        if (!probeRunning) throw IOException("Probe cancelled")
+                        if (idleGapMs > 0) Thread.sleep(idleGapMs)
+                        // Actual idle, not the requested sleep: scheduling and
+                        // the previous response's tail both add to it.
+                        val actualIdleMs = SystemClock.elapsedRealtime() - lastResponseAt
+                        val result = probeClient.echo(
+                            seq = sample,
+                            requestBytes = requestKb * 1024,
+                            responseBytes = 0
+                        )
+                        lastResponseAt = SystemClock.elapsedRealtime()
+                        sample += 1
+                        rows.append(
+                            listOf(
+                                sample,
+                                requestKb,
+                                0,
+                                idleGapMs,
+                                actualIdleMs,
+                                format(result.socketWriteFlushMs),
+                                format(result.timeToFirstResponseByteMs),
+                                format(result.responseReadMs),
+                                format(result.requestResponseMs),
+                                format(result.serverPayloadRecvMs)
+                            ).joinToString(",")
+                        ).append('\n')
+                        val progress = "Probe $sample/${plan.size}: ${requestKb} KB / idle " +
+                            "${idleGapMs} ms -> ${format(result.requestResponseMs)} ms"
+                        runOnUiThread { setStatus(progress) }
+                    }
+                    val file = saveProbeFile(rows.toString())
+                    runOnUiThread {
+                        setStatus("Probe complete. Saved ${file.name}")
+                        toast("Probe saved: ${file.name}")
+                    }
+                } catch (exc: Exception) {
+                    runOnUiThread { setStatus("Probe failed: ${exc.message}") }
+                } finally {
+                    runCatching { probeClient?.close() }
+                    runOnUiThread {
+                        probeRunning = false
+                        probeButton.isEnabled = true
+                        connectivityManager?.bindProcessToNetwork(null)
+                        cellularCallback?.let { cb ->
+                            runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
+                        }
+                        cellularCallback = null
+                    }
+                }
+            }
+        }
+
+        if (config.networkMode.requiresCellular) {
+            val request = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                private var started = false
+                override fun onAvailable(network: Network) {
+                    if (started) return
+                    started = true
+                    connectivityManager?.bindProcessToNetwork(network)
+                    runProbe(network)
+                }
+            }
+            cellularCallback = callback
+            connectivityManager?.requestNetwork(request, callback)
+        } else {
+            runProbe(null)
+        }
+    }
+
+    private fun saveProbeFile(contents: String): File {
+        val dir = File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "sessions")
+        dir.mkdirs()
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val file = File(dir, "edgeai_transport_probe_$stamp.csv")
+        file.writeText(contents, Charsets.UTF_8)
+        lastLogFile = file
+        return file
     }
 
     private fun exportLog() {
@@ -627,7 +1207,17 @@ class MainActivity : ComponentActivity() {
         require(conf != null && conf in 0.01..0.99) { "Confidence must be 0.01-0.99" }
         val jpeg = jpegInput.text.toString().trim().toIntOrNull()
         require(jpeg != null && jpeg in 30..100) { "JPEG quality must be 30-100" }
-        return SessionConfig(host, port, fps, imgsz, conf, jpeg, selectedNetworkMode())
+        val sendLongEdge = sendSizeInput.text.toString().trim().toIntOrNull()
+        require(sendLongEdge != null && (sendLongEdge == 0 || sendLongEdge in 160..1920)) {
+            "Upload long edge must be 0 or 160-1920"
+        }
+        val inputSource = selectedInputSource()
+        require(inputSource != InputSource.UPLOADED_VIDEO || selectedVideoUri != null) {
+            "Choose a video file first"
+        }
+        return SessionConfig(
+            host, port, fps, imgsz, conf, jpeg, selectedNetworkMode(), sendLongEdge, inputSource
+        )
     }
 
     private fun flipCamera() {
@@ -708,46 +1298,160 @@ class MainActivity : ComponentActivity() {
         return packageManager.getPackageInfo(packageName, 0).versionName ?: "unknown"
     }
 
-    private fun imageToJpeg(image: ImageProxy, quality: Int): ByteArray {
-        val nv21 = yuv420ToNv21(image)
+    /**
+     * Encodes the analysis frame, downscaling to [sendLongEdge] first.
+     *
+     * The server resizes to imgsz before inference anyway, so every pixel above
+     * that is paid for on the uplink and then thrown away. Scaling here shrinks
+     * both the bytes on the wire and the conversion work.
+     */
+    private fun imageToJpeg(image: ImageProxy, quality: Int, sendLongEdge: Int): EncodedFrame {
+        val srcWidth = image.width
+        val srcHeight = image.height
+        val longEdge = maxOf(srcWidth, srcHeight)
+        val scale = if (sendLongEdge in 1 until longEdge) {
+            sendLongEdge.toDouble() / longEdge
+        } else {
+            1.0
+        }
+        // JPEG chroma subsampling needs even dimensions.
+        val dstWidth = ((srcWidth * scale).toInt() / 2 * 2).coerceAtLeast(2)
+        val dstHeight = ((srcHeight * scale).toInt() / 2 * 2).coerceAtLeast(2)
+
+        val nv21 = yuv420ToNv21(image, dstWidth, dstHeight)
         val stream = ByteArrayOutputStream()
-        val yuv = YuvImage(nv21, ImageFormat.NV21, image.width, image.height, null)
-        if (!yuv.compressToJpeg(Rect(0, 0, image.width, image.height), quality, stream)) {
+        val yuv = YuvImage(nv21, ImageFormat.NV21, dstWidth, dstHeight, null)
+        if (!yuv.compressToJpeg(Rect(0, 0, dstWidth, dstHeight), quality, stream)) {
             throw IOException("compressToJpeg returned false")
         }
-        return stream.toByteArray()
+        return EncodedFrame(stream.toByteArray(), dstWidth, dstHeight)
     }
 
-    private fun yuv420ToNv21(image: ImageProxy): ByteArray {
-        val width = image.width
-        val height = image.height
-        val ySize = width * height
-        val out = ByteArray(ySize + ySize / 2)
+    /**
+     * YUV_420_888 to NV21, optionally downscaling by nearest neighbour.
+     *
+     * The 1:1 path copies whole rows in bulk. The previous version read one byte
+     * per call through ByteBuffer.get(index), which is hundreds of thousands of
+     * bounds-checked calls per frame and was the bulk of the ~57 ms encode time.
+     */
+    private fun yuv420ToNv21(image: ImageProxy, dstWidth: Int, dstHeight: Int): ByteArray {
+        val srcWidth = image.width
+        val srcHeight = image.height
+        val out = ByteArray(dstWidth * dstHeight + dstWidth * dstHeight / 2)
         val yPlane = image.planes[0]
         val uPlane = image.planes[1]
         val vPlane = image.planes[2]
+        val yBuffer = yPlane.buffer
+        val uBuffer = uPlane.buffer
+        val vBuffer = vPlane.buffer
 
         var outIndex = 0
-        for (row in 0 until height) {
-            val rowStart = row * yPlane.rowStride
-            for (col in 0 until width) {
-                out[outIndex++] = yPlane.buffer.get(rowStart + col * yPlane.pixelStride)
+        if (dstWidth == srcWidth && dstHeight == srcHeight && yPlane.pixelStride == 1) {
+            val rowStride = yPlane.rowStride
+            for (row in 0 until srcHeight) {
+                yBuffer.position(row * rowStride)
+                yBuffer.get(out, outIndex, srcWidth)
+                outIndex += srcWidth
+            }
+        } else {
+            val yPixelStride = yPlane.pixelStride
+            val yRowStride = yPlane.rowStride
+            val rowScratch = ByteArray(yRowStride)
+            var lastSrcRow = -1
+            for (row in 0 until dstHeight) {
+                val srcRow = row * srcHeight / dstHeight
+                if (srcRow != lastSrcRow) {
+                    yBuffer.position(srcRow * yRowStride)
+                    yBuffer.get(rowScratch, 0, minOf(yRowStride, yBuffer.remaining()))
+                    lastSrcRow = srcRow
+                }
+                for (col in 0 until dstWidth) {
+                    out[outIndex++] = rowScratch[(col * srcWidth / dstWidth) * yPixelStride]
+                }
             }
         }
 
-        val chromaHeight = height / 2
-        val chromaWidth = width / 2
-        for (row in 0 until chromaHeight) {
-            val uRowStart = row * uPlane.rowStride
-            val vRowStart = row * vPlane.rowStride
-            for (col in 0 until chromaWidth) {
-                out[outIndex++] = vPlane.buffer.get(vRowStart + col * vPlane.pixelStride)
-                out[outIndex++] = uPlane.buffer.get(uRowStart + col * uPlane.pixelStride)
+        val dstChromaHeight = dstHeight / 2
+        val dstChromaWidth = dstWidth / 2
+        val srcChromaHeight = srcHeight / 2
+        val srcChromaWidth = srcWidth / 2
+        val uPixelStride = uPlane.pixelStride
+        val vPixelStride = vPlane.pixelStride
+        val uRowStride = uPlane.rowStride
+        val vRowStride = vPlane.rowStride
+        val uScratch = ByteArray(uRowStride)
+        val vScratch = ByteArray(vRowStride)
+        var lastChromaRow = -1
+        for (row in 0 until dstChromaHeight) {
+            val srcRow = row * srcChromaHeight / dstChromaHeight
+            if (srcRow != lastChromaRow) {
+                uBuffer.position(minOf(srcRow * uRowStride, uBuffer.limit()))
+                uBuffer.get(uScratch, 0, minOf(uRowStride, uBuffer.remaining()))
+                vBuffer.position(minOf(srcRow * vRowStride, vBuffer.limit()))
+                vBuffer.get(vScratch, 0, minOf(vRowStride, vBuffer.remaining()))
+                lastChromaRow = srcRow
+            }
+            for (col in 0 until dstChromaWidth) {
+                val srcCol = col * srcChromaWidth / dstChromaWidth
+                out[outIndex++] = vScratch[srcCol * vPixelStride]
+                out[outIndex++] = uScratch[srcCol * uPixelStride]
             }
         }
         return out
     }
 }
+
+/** JPEG bytes plus the dimensions actually encoded (post-downscale). */
+private class EncodedFrame(
+    val bytes: ByteArray,
+    val width: Int,
+    val height: Int
+)
+
+private const val SESSION_CSV_HEADER =
+    "frame,capture_wall_ms,network_mode,source_mode,source_video_ms,video_frame_index," +
+        "camera,host,port,send_fps,imgsz,conf,jpeg_quality," +
+        "send_long_edge,source_width,source_height,sent_width,sent_height,jpeg_bytes," +
+        "camera_to_analysis_ms,encode_ms,network_executor_queue_ms,socket_write_flush_ms," +
+        "uplink_one_way_ms,clock_sync_rtt_ms,upload_ack_ms,server_recv_span_ms," +
+        "time_to_first_response_byte_ms,post_ack_to_first_byte_ms,response_read_ms," +
+        "request_response_ms,total_ms,capture_to_result_ms,face_count,state," +
+        "jpeg_decode_ms,model_queue_ms,predict_ms,response_build_ms,server_process_ms," +
+        "preprocess_ms,inference_ms,postprocess_ms,server_wall_ms,decoded_width,decoded_height," +
+        "device,model,skipped_throttle,skipped_busy,skipped_throttle_delta,skipped_busy_delta\n"
+
+/** Payload sizes in KB. 0 isolates fixed path cost from anything size-dependent. */
+private val PROBE_REQUEST_KB = intArrayOf(0, 32, 64, 128, 256)
+
+/** Idle gaps in ms before each send, to expose any wake-up or slow-start penalty. */
+private val PROBE_IDLE_GAPS_MS = longArrayOf(0, 25, 50, 100, 250, 500, 1000)
+
+private const val PROBE_REPEATS = 5
+
+/** Fixed so a randomised run is still reproducible. Recorded in the CSV header. */
+private const val PROBE_SEED = 20260728L
+
+private const val PROBE_CSV_HEADER =
+    "sample,request_kb,response_kb,idle_gap_ms,actual_idle_ms,socket_write_flush_ms," +
+        "time_to_first_response_byte_ms,response_read_ms,request_response_ms,server_recv_span_ms\n"
+
+/** One preprocessed video frame, encoded before any measurement starts. */
+private class VideoFrame(
+    val encoded: EncodedFrame,
+    val presentationMs: Long
+)
+
+private enum class InputSource(val prefValue: String, val label: String) {
+    LIVE_CAMERA("live_camera", "Live camera"),
+    UPLOADED_VIDEO("uploaded_video", "Upload face video");
+
+    companion object {
+        fun fromPrefValue(value: String): InputSource? = entries.firstOrNull { it.prefValue == value }
+    }
+}
+
+/** Safety cap so a long clip cannot exhaust memory during preprocessing. */
+private const val MAX_VIDEO_FRAMES = 600
 
 private data class SessionConfig(
     val host: String,
@@ -756,7 +1460,10 @@ private data class SessionConfig(
     val imgsz: Int,
     val conf: Double,
     val jpegQuality: Int,
-    val networkMode: NetworkMode
+    val networkMode: NetworkMode,
+    /** Longest edge of the frame actually encoded and uploaded. */
+    val sendLongEdge: Int,
+    val inputSource: InputSource
 )
 
 private enum class NetworkMode(
@@ -798,7 +1505,56 @@ private data class InferenceResponse(
     val postprocessMs: Double,
     val serverWallMs: Double,
     val device: String,
-    val model: String
+    val model: String,
+    // --- client-side transport decomposition (all milliseconds) ---
+    /** Handing header+payload to the kernel and returning from flush(). */
+    val socketWriteFlushMs: Double,
+    /**
+     * Send start until the ack is fully read. Includes uplink, server receive,
+     * ack construction and ack downlink -- an upper bound on uplink, not uplink.
+     */
+    val uploadAckMs: Double,
+    /**
+     * True one-way transit: frame leaves the phone until its last byte lands on
+     * the DGX, using the measured clock offset. This is the edge-story number.
+     * Uncertainty is roughly +/- clockSyncRttMs / 2.
+     */
+    val uplinkOneWayMs: Double,
+    /** Round trip of the best clocksync sample. Bounds the one-way error. */
+    val clockSyncRttMs: Double,
+    /**
+     * Server-side first-byte to last-byte span. Shows whether the payload
+     * arrived in one burst or spread out; it is not the uplink duration.
+     */
+    val serverRecvSpanMs: Double,
+    /** Send start until the first byte of the result is readable. */
+    val timeToFirstResponseByteMs: Double,
+    /** Ack received until the first result byte. Server work plus first-byte downlink. */
+    val postAckToFirstByteMs: Double,
+    /** First result byte until the result is fully read. Body read only, not the full downlink. */
+    val responseReadMs: Double,
+    // --- server-side decomposition (all milliseconds) ---
+    val jpegDecodeMs: Double,
+    val modelQueueMs: Double,
+    val predictMs: Double,
+    /** Building the result dict. Excludes json.dumps and the socket write. */
+    val responseBuildMs: Double,
+    /** Decode through dict build. Excludes the ack write and the response write. */
+    val serverProcessMs: Double,
+    val decodedWidth: Int,
+    val decodedHeight: Int
+)
+
+/** One echo probe sample: no camera, no inference, pure path measurement. */
+private data class EchoSample(
+    val requestBytes: Int,
+    val responseBytes: Int,
+    val idleGapMs: Long,
+    val socketWriteFlushMs: Double,
+    val timeToFirstResponseByteMs: Double,
+    val responseReadMs: Double,
+    val requestResponseMs: Double,
+    val serverPayloadRecvMs: Double
 )
 
 private class FaceFlagSocket(
@@ -809,6 +1565,12 @@ private class FaceFlagSocket(
     private var socket: Socket? = null
     private var input: DataInputStream? = null
     private var output: DataOutputStream? = null
+
+    /** Server clock minus client clock, in ns, from the best clocksync sample. */
+    private var clockOffsetNs = 0L
+
+    /** RTT of that best sample. One-way uncertainty is roughly half this. */
+    private var clockSyncRttMs = -1.0
 
     fun connect(): ServerInfo {
         close()
@@ -825,34 +1587,154 @@ private class FaceFlagSocket(
         if (!response.optBoolean("ok", false)) {
             throw IOException(response.optString("error", "Remote server ping failed"))
         }
+        syncClock()
         return ServerInfo(
             device = response.optString("device", "unknown"),
             model = response.optString("model", "unknown")
         )
     }
 
-    fun predict(frame: Long, imgsz: Int, conf: Double, jpegBytes: ByteArray): InferenceResponse {
+    /**
+     * NTP-style clock offset estimation over the already-open socket.
+     *
+     * This is what turns request/response timing into a real "when did the frame
+     * leave the phone, when did it reach the DGX" number. Four stamps per
+     * sample: t1 client send, t2 server receive, t3 server send, t4 client
+     * receive. Offset is ((t2-t1)+(t3-t4))/2 and round trip is (t4-t1)-(t3-t2).
+     *
+     * The estimate assumes the path is roughly symmetric, so the residual error
+     * is bounded by about half the round trip. Keeping the lowest-RTT sample of
+     * several is the standard way to minimise that, since a fast sample is the
+     * one least distorted by queueing in either direction.
+     */
+    fun syncClock(samples: Int = 9) {
+        var bestRttNs = Long.MAX_VALUE
+        var bestOffsetNs = 0L
+        repeat(samples) {
+            val t1 = System.nanoTime()
+            send(JSONObject().put("type", "clocksync").put("t1", t1), ByteArray(0))
+            val reply = receiveTimed()
+            val t4 = System.nanoTime()
+            if (!reply.header.optBoolean("ok", false)) return@repeat
+            val t2 = reply.header.optLong("t2", 0L)
+            val t3 = reply.header.optLong("t3", 0L)
+            if (t2 == 0L || t3 == 0L) return@repeat
+            val rttNs = (t4 - t1) - (t3 - t2)
+            if (rttNs in 0 until bestRttNs) {
+                bestRttNs = rttNs
+                bestOffsetNs = ((t2 - t1) + (t3 - t4)) / 2
+            }
+        }
+        if (bestRttNs != Long.MAX_VALUE) {
+            clockOffsetNs = bestOffsetNs
+            clockSyncRttMs = bestRttNs / 1_000_000.0
+        }
+    }
+
+    fun clockSyncRtt(): Double = clockSyncRttMs
+
+    /**
+     * Two-phase request.
+     *
+     * The timer still starts immediately before the socket write, exactly as it
+     * did in v1 -- starting it after flush() would hide part of the uplink, and
+     * flush() only guarantees the bytes reached the OS, not the radio. What is
+     * new is that the server sends a small upload_ack the instant the final
+     * payload byte lands, which splits "getting the bytes there" from "decoding
+     * and running the model" without the phone and server sharing a clock.
+     */
+    fun predict(
+        frame: Long,
+        imgsz: Int,
+        conf: Double,
+        jpegBytes: ByteArray
+    ): InferenceResponse {
         val request = JSONObject()
             .put("type", "infer")
             .put("client_frame", frame)
             .put("imgsz", imgsz)
             .put("conf", conf)
+            .put("want_ack", true)
         val startNs = System.nanoTime()
         send(request, jpegBytes)
-        val response = receive()
-        val roundTripMs = (System.nanoTime() - startNs) / 1_000_000.0
-        if (!response.optBoolean("ok", false)) {
-            throw IOException(response.optString("error", "Remote inference failed"))
+        val writeFlushNs = System.nanoTime()
+
+        val ack = receiveTimed()
+        if (!ack.header.optBoolean("ok", false)) {
+            throw IOException(ack.header.optString("error", "Remote inference failed"))
         }
+        // A v1 server has no ack phase and answers with the result directly.
+        val sawAck = ack.header.optString("type") == "upload_ack"
+        val result = if (sawAck) receiveTimed() else ack
+        if (!result.header.optBoolean("ok", false)) {
+            throw IOException(result.header.optString("error", "Remote inference failed"))
+        }
+        val response = result.header
+        val doneNs = result.doneNs
+
         return InferenceResponse(
-            roundTripMs = roundTripMs,
+            roundTripMs = (doneNs - startNs) / 1_000_000.0,
             faceCount = response.optInt("face_count", 0),
             preprocessMs = response.optDouble("preprocess_ms", 0.0),
             inferenceMs = response.optDouble("inference_ms", 0.0),
             postprocessMs = response.optDouble("postprocess_ms", 0.0),
             serverWallMs = response.optDouble("server_wall_ms", 0.0),
             device = response.optString("device", "unknown"),
-            model = response.optString("model", "unknown")
+            model = response.optString("model", "unknown"),
+            socketWriteFlushMs = (writeFlushNs - startNs) / 1_000_000.0,
+            uploadAckMs = if (sawAck) (ack.doneNs - startNs) / 1_000_000.0 else -1.0,
+            uplinkOneWayMs = if (sawAck) {
+                val serverRecvNs = ack.header.optLong("recv_last_byte_ns", 0L)
+                if (serverRecvNs != 0L) {
+                    ((serverRecvNs - clockOffsetNs) - startNs) / 1_000_000.0
+                } else {
+                    -1.0
+                }
+            } else {
+                -1.0
+            },
+            clockSyncRttMs = clockSyncRttMs,
+            serverRecvSpanMs = if (sawAck) ack.header.optDouble("payload_recv_ms", -1.0) else -1.0,
+            timeToFirstResponseByteMs = (result.firstByteNs - startNs) / 1_000_000.0,
+            postAckToFirstByteMs = if (sawAck) {
+                (result.firstByteNs - ack.doneNs) / 1_000_000.0
+            } else {
+                -1.0
+            },
+            responseReadMs = (doneNs - result.firstByteNs) / 1_000_000.0,
+            jpegDecodeMs = response.optDouble("jpeg_decode_ms", -1.0),
+            modelQueueMs = response.optDouble("model_queue_ms", -1.0),
+            predictMs = response.optDouble("predict_ms", -1.0),
+            responseBuildMs = response.optDouble("response_build_ms", -1.0),
+            serverProcessMs = response.optDouble("server_process_ms", -1.0),
+            decodedWidth = response.optInt("decoded_width", 0),
+            decodedHeight = response.optInt("decoded_height", 0)
+        )
+    }
+
+    /** Fixed-size echo with no server-side work, for transport sweeps. */
+    fun echo(seq: Int, requestBytes: Int, responseBytes: Int): EchoSample {
+        val request = JSONObject()
+            .put("type", "echo")
+            .put("seq", seq)
+            .put("response_bytes", responseBytes)
+        val payload = ByteArray(requestBytes)
+        val startNs = System.nanoTime()
+        send(request, payload)
+        val writeFlushNs = System.nanoTime()
+        val reply = receiveTimed()
+        if (!reply.header.optBoolean("ok", false)) {
+            throw IOException(reply.header.optString("error", "Echo failed"))
+        }
+        return EchoSample(
+            requestBytes = requestBytes,
+            responseBytes = responseBytes,
+            idleGapMs = 0L,
+            socketWriteFlushMs = (writeFlushNs - startNs) / 1_000_000.0,
+            timeToFirstResponseByteMs = (reply.firstByteNs - startNs) / 1_000_000.0,
+            responseReadMs = (reply.doneNs - reply.firstByteNs) / 1_000_000.0,
+            requestResponseMs = (reply.doneNs - startNs) / 1_000_000.0,
+            serverPayloadRecvMs = reply.header.optDouble("payload_recv_ms", -1.0)
         )
     }
 
@@ -871,9 +1753,18 @@ private class FaceFlagSocket(
         activeOutput.flush()
     }
 
-    private fun receive(): JSONObject {
+    private fun receive(): JSONObject = receiveTimed().header
+
+    /**
+     * Reads one message, stamping when its first bytes became readable and when
+     * the last byte arrived. The first stamp lands after the 4-byte length
+     * prefix, which is close enough to "first byte of the response" for a
+     * message that fits in a single segment.
+     */
+    private fun receiveTimed(): RawMessage {
         val activeInput = input ?: throw IOException("Socket is not connected")
         val headerLen = activeInput.readInt()
+        val firstByteNs = System.nanoTime()
         val imageLen = activeInput.readInt()
         if (headerLen < 0 || imageLen < 0 || headerLen > MAX_PAYLOAD_BYTES || imageLen > MAX_PAYLOAD_BYTES) {
             throw IOException("Payload is too large")
@@ -884,8 +1775,18 @@ private class FaceFlagSocket(
             val ignored = ByteArray(imageLen)
             activeInput.readFully(ignored)
         }
-        return JSONObject(String(headerBytes, Charsets.UTF_8))
+        return RawMessage(
+            header = JSONObject(String(headerBytes, Charsets.UTF_8)),
+            firstByteNs = firstByteNs,
+            doneNs = System.nanoTime()
+        )
     }
+
+    private class RawMessage(
+        val header: JSONObject,
+        val firstByteNs: Long,
+        val doneNs: Long
+    )
 
     override fun close() {
         runCatching { input?.close() }

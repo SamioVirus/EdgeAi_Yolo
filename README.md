@@ -40,8 +40,11 @@ The phone supports two network paths:
 - `VALIDATION.md`: physical-device and real-model validation record.
 - `BARUCH_TEST_GUIDE.md`: tester-only phone instructions.
 - `DGX_OPERATOR_GUIDE.md`: server setup and verification.
-- `docs/LATENCY_METRICS.md`: CSV field definitions.
+- `docs/LATENCY_METRICS.md`: CSV field definitions (schema 2).
+- `docs/ROADMAP.md`: measurement strategy, what the July 10 data does and does
+  not support, and the plan for the live lab session.
 - `docs/RELEASE_CHECKLIST.md`: maintainer handoff checklist.
+- `server/PROTOCOL.md`: wire protocol, including the v2 two-phase ack.
 
 ## Tester Requirements
 
