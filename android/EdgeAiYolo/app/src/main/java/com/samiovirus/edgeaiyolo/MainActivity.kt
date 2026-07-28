@@ -1515,9 +1515,14 @@ private data class InferenceResponse(
      */
     val uploadAckMs: Double,
     /**
-     * True one-way transit: frame leaves the phone until its last byte lands on
-     * the DGX, using the measured clock offset. This is the edge-story number.
-     * Uncertainty is roughly +/- clockSyncRttMs / 2.
+     * Application-level one-way estimate: from the start of the phone's send
+     * call to completion of the DGX's userspace read, converted with the
+     * measured clock offset.
+     *
+     * This is not radio latency and not an exact figure. It brackets the real
+     * transit time and is the closest the application layer can get. Always
+     * report it as uplinkOneWayMs +/- clockSyncRttMs / 2; that band covers the
+     * path-symmetry assumption plus server scheduling and timestamp noise.
      */
     val uplinkOneWayMs: Double,
     /** Round trip of the best clocksync sample. Bounds the one-way error. */

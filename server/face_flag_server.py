@@ -19,6 +19,7 @@ MODEL_URL = "https://github.com/akanametov/yolo-face/releases/download/1.0.0/yol
 # v2 adds the optional upload_ack phase and the echo request type. v1 clients
 # that never set "want_ack" keep working unchanged.
 PROTOCOL_VERSION = 2
+SERVER_CAPABILITIES = ["upload_ack", "clocksync", "echo"]
 
 
 def parse_args() -> argparse.Namespace:
@@ -84,6 +85,11 @@ class InferenceServer:
                                 "ok": True,
                                 "type": "pong",
                                 "protocol_version": PROTOCOL_VERSION,
+                                # Explicit capability list. A version number only
+                                # says what the build claims; this says what this
+                                # endpoint will actually answer, which is what
+                                # matters when a relay or proxy sits in front.
+                                "capabilities": SERVER_CAPABILITIES,
                                 "device": self.device,
                                 "model": self.model_path.name,
                             },
@@ -160,9 +166,9 @@ class InferenceServer:
                                 "request_bytes": recv_timing.total_bytes,
                                 "payload_recv_ms": recv_timing.payload_recv_ms,
                                 "idle_wait_ms": recv_timing.idle_wait_ms,
-                                # Server-clock arrival stamp of the last payload
-                                # byte. The client converts this to its own clock
-                                # to get true one-way uplink.
+                                # Server-clock stamp of completion of the read of
+                                # the last payload byte. The client converts this
+                                # to its own clock for a one-way estimate.
                                 "recv_last_byte_ns": recv_timing.last_byte_ns,
                             },
                         )

@@ -1,5 +1,9 @@
 # Start Here
 
+**Doing both the DGX and the phone yourself? Read `BARUCH_INSTRUCTIONS.md`** —
+it covers install, configure and test for both sides in one document. The
+role-split guides below are for when two different people are involved.
+
 This kit has two independent roles. **Both sides must be at 1.1.0 / protocol 2.**
 
 The measurement this round exists to produce is one-way phone-to-DGX latency,

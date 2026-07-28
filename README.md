@@ -36,6 +36,8 @@ The phone supports two network paths:
 
 - `android/EdgeAiYolo`: native Kotlin Android Studio project.
 - `server`: Python TCP YOLO face server and DGX scripts.
+- `BARUCH_INSTRUCTIONS.md`: single end-to-end guide — DGX install, phone setup,
+  and the full run order. Send this one to the tester.
 - `START_HERE.md`: role split for the handoff package.
 - `VALIDATION.md`: physical-device and real-model validation record.
 - `BARUCH_TEST_GUIDE.md`: tester-only phone instructions.

@@ -62,7 +62,8 @@ uncertainty of about half `clock_sync_rtt_ms`. Quote it with that bound.
 ## Phase 1 — Instrument (done)
 
 - Protocol v2 with a two-phase `upload_ack`, splitting uplink from processing.
-- Clocksync handshake yielding true one-way `uplink_one_way_ms`.
+- Clocksync handshake yielding `uplink_one_way_ms`, an application-level
+  one-way estimate reported with an explicit uncertainty band.
 - Full client and server metric split. See `LATENCY_METRICS.md`.
 - Source and sent frame dimensions logged.
 - Per-row skip deltas alongside the cumulative counters.
@@ -140,9 +141,13 @@ there, ideally corroborated by RAN-side telemetry, would support the DRX story.
 
 Run in this order. Each step is cheap and each one removes a variable.
 
-1. **Baseline ping** from the operator, same 5-tuple, recorded.
-2. **Transport probe on the lab path**, both ports. This alone separates fixed
-   path cost, throughput, and idle penalty — before the camera is involved.
+1. **Baseline ping** to the same destination over the same UE path, recorded.
+   ICMP has no ports, so this is not the app's five-tuple; it shares the
+   destination and path, nothing more.
+2. **Transport probe on the lab path**, both ports. This runs on the actual
+   persistent TCP socket, so its 0 KB samples are the same-five-tuple baseline.
+   It also separates fixed path cost, throughput, and idle penalty — before the
+   camera is involved.
 3. **Session at July settings** (`send_long_edge=0`, quality 85) for a
    like-for-like comparison against July 10.
 4. **Session at `send_long_edge=320`, quality 65.** Compare `uplink_one_way_ms`

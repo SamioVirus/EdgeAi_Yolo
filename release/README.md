@@ -11,7 +11,7 @@ EdgeAi_Yolo_Baruch_Test_Kit_1.1.0.zip
 ZIP SHA-256:
 
 ```text
-89f6fcd076ee32579e3a699260be8ad726ebcfc652c7e6ad3991221d6ba6cb4f
+4294bb06c2f1a8168a0953ed9b383df6e7ec050e0289d9ad8e5c91cd9f82fd48
 ```
 
 APK SHA-256 inside the ZIP:

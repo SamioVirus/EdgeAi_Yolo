@@ -30,9 +30,11 @@ class RecvTiming(NamedTuple):
     # idle time between requests, not transport time.
     idle_wait_ms: float
     total_bytes: int
-    # Server clock stamp of the final payload byte, on the same perf_counter_ns
-    # timeline used by the clocksync exchange. Paired with the client's send
-    # stamp and the measured clock offset, this yields true one-way uplink.
+    # Server clock stamp of completion of the userspace read of the final
+    # payload byte, on the same perf_counter_ns timeline as the clocksync
+    # exchange. Paired with the client's send stamp and the measured offset it
+    # yields an application-level one-way estimate -- not radio latency, and
+    # carrying scheduling noise on both ends.
     last_byte_ns: int
 
 

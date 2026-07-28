@@ -196,7 +196,9 @@ Send these details with the CSV:
 
 ## Run Order for the Live Session
 
-1. Operator ping on the same 5-tuple, recorded.
+1. Operator ping to the same destination over the same UE path, recorded.
+   Note that ICMP has no ports, so this is not the app's five-tuple — the
+   transport probe below is the same-socket baseline.
 2. Transport probe, both ports.
 3. Live camera, `Upload long edge = 0` — the July-comparable baseline.
 4. Live camera, `Upload long edge = 320`, quality 65.

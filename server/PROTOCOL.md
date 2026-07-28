@@ -26,8 +26,20 @@ Request:
 Response:
 
 ```json
-{"ok":true,"type":"pong","protocol_version":2,"device":"cuda:0","model":"yolov10n-face.pt"}
+{
+  "ok": true,
+  "type": "pong",
+  "protocol_version": 2,
+  "capabilities": ["upload_ack", "clocksync", "echo"],
+  "device": "cuda:0",
+  "model": "yolov10n-face.pt"
+}
 ```
+
+Check `capabilities`, not just `protocol_version`. The version says what a build
+claims; the capability list says what the endpoint you actually dialled will
+answer. Those differ when a relay, proxy or a second port sits in front, which
+is exactly the case for the cloud path.
 
 ## Clock sync
 
@@ -88,13 +100,20 @@ sharing a clock:
 }
 ```
 
-`recv_last_byte_ns` is the server-clock stamp of the final payload byte, on the
-same timeline as the clocksync exchange. Combined with the client's send stamp
-and the measured offset it gives true one-way uplink:
+`recv_last_byte_ns` is the server-clock stamp of completion of the userspace
+read of the final payload byte, on the same timeline as the clocksync exchange.
+Combined with the client's send stamp and the measured offset it gives an
+application-level one-way estimate:
 
 ```
 uplink_one_way_ms = (recv_last_byte_ns - offset - client_send_ns) / 1e6
 ```
+
+This spans from the start of the client's send call to completion of the
+server's read. It is **not** radio latency and not exact: it inherits the
+path-symmetry assumption of the offset estimate plus scheduling and timestamp
+noise on both ends. Always report it as
+`uplink_one_way_ms ± clock_sync_rtt_ms / 2`.
 
 `payload_recv_ms` runs from the first byte of the length prefix to the last
 payload byte. It is **not** the uplink duration — it starts only once the first
