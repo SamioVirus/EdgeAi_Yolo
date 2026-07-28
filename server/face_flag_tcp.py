@@ -24,7 +24,7 @@ class RecvTiming(NamedTuple):
     # so it excludes radio scheduling and propagation before the first byte, and
     # if the kernel already buffered the whole payload it can collapse to little
     # more than a memory copy. Use it to see whether a payload arrived in one
-    # burst or was spread out; use uplink_one_way_ms for actual transit time.
+    # burst or was spread out; use uplink_one_way_ms to estimate transit time.
     payload_recv_ms: float
     # Time spent blocked waiting for the first byte to show up at all. This is
     # idle time between requests, not transport time.

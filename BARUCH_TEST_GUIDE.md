@@ -2,7 +2,7 @@
 
 ## What You Receive
 
-- `edgeai-yolo-1.1.0-test.apk`
+- `edgeai-yolo-1.1.1-test.apk`
 - DGX server IP address
 - Server port, normally `8900`
 
@@ -10,16 +10,21 @@ You do not need Expo Go, Node.js, Android Studio, Python, or this repository.
 
 ## 0. Before You Start: Version Check
 
-The app and the DGX server must both be at version 1.1.0 / protocol 2. The main
+The app and the DGX server must both be at version 1.1.1 / protocol 2. The main
 number this session exists to produce — one-way phone-to-DGX latency — needs
 both sides. An older server still accepts everything and still returns face
 results, so a mismatch does not look like a failure; the number is just missing.
 
-Ask the DGX operator to confirm their smoke test prints:
+Ask the DGX operator to confirm their smoke test prints this **for every port
+you will test**, including `9000` if you are doing the cloud comparison:
 
 ```text
-Server ready: protocol=2 model=yolov10n-face.pt device=cuda:0
+Server ready: protocol=2 ... capabilities=upload_ack,clocksync,echo
+<host>:<port> is ready: one-way measurement and probe both work.
 ```
+
+One port answering correctly says nothing about another — a relay in front of
+one can be forwarding to a different build.
 
 Then, once you have started a run, confirm the app's first metrics line shows a
 real number and not `n/a`:
@@ -28,12 +33,13 @@ real number and not `n/a`:
 PHONE -> DGX one way 9.25 ms (+/-2.03)
 ```
 
-If it says `n/a`, the server is still on protocol 1. Stop and tell the operator;
-carrying on will produce a CSV with `-1` in the column that matters.
+If it says `n/a`, that endpoint does not support clocksync. Stop and tell the
+operator; carrying on will produce a CSV with `-1` in the column that matters.
+Re-check after switching to port `9000`.
 
 ## 1. Install the App
 
-1. Copy or download `edgeai-yolo-1.1.0-test.apk` onto the Android phone.
+1. Copy or download `edgeai-yolo-1.1.1-test.apk` onto the Android phone.
 2. Open the APK from the phone's Files or Downloads app.
 3. If Android blocks the install, allow **Install unknown apps** for that Files
    or browser app, then retry.
@@ -116,8 +122,13 @@ This is the measurement to run first in a live session with the lab.
 
 ## 5. Run the Video Replay Comparison
 
-This is the cleanest local-versus-cloud test, because both runs send **exactly
-the same bytes**. The camera and the scene are removed as variables entirely.
+Both runs send **exactly the same bytes**, which removes the camera, the scene,
+the lighting and the encoder as variables.
+
+A difference between two ports is then the whole path *plus* the backend —
+relay, hardware, configuration, model build and load. It is a clean network
+comparison only if both ports are confirmed to terminate on the same server
+configuration.
 
 Record one 30-second clip and reuse it for every run:
 
@@ -162,9 +173,10 @@ and 50 as well, and note the lighting.
 
 **The number this whole exercise exists to produce:**
 
-- `uplink_one_way_ms` — how long a frame takes to get from the phone to the DGX.
-  Always quote it with `clock_sync_rtt_ms / 2` as the uncertainty. The app shows
-  it live as `PHONE -> DGX one way`.
+- `uplink_one_way_ms` — phone send-call start to DGX read completion. An
+  application-level estimate, **not radio latency and not exact**. Always quote
+  it as `uplink_one_way_ms ± clock_sync_rtt_ms / 2`. The app shows both live as
+  `PHONE -> DGX one way`. `clock_sync_age_ms` shows how stale the offset was.
 
 Supporting values:
 

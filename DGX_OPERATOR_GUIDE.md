@@ -77,13 +77,31 @@ source .venv/bin/activate
 python smoke_test.py 127.0.0.1 --port 8900
 ```
 
+Run this against **every endpoint the testers will use**, not just the local
+one. If the cloud comparison uses port `9000`, check that separately:
+
+```bash
+python smoke_test.py 127.0.0.1 --port 8900
+python smoke_test.py <cloud-or-relay-address> --port 9000
+```
+
 Expected output:
 
 ```text
-Server ready: protocol=2 model=yolov10n-face.pt device=cuda:0
+Server ready: protocol=2 ... capabilities=upload_ack,clocksync,echo
+127.0.0.1:8900 is ready: one-way measurement and probe both work.
 ```
 
-**If it says `protocol=1`, stop and update the server files.** The phone app
+The smoke test exits non-zero and names what is missing otherwise. It also
+performs a real echo request rather than trusting the advertisement, since a
+relay can forward a ping and still mishandle the probe traffic.
+
+**Check the capability list, not just the version.** The version is what a build
+claims; the capabilities are what the endpoint you actually dialled will answer.
+Those differ when a relay or proxy sits in front, which is precisely the cloud
+path's situation — `8900` answering correctly proves nothing about `9000`.
+
+**If capabilities are missing, stop and update the server files.** The phone app
 measures one-way phone-to-DGX latency by asking the server for an upload
 acknowledgement and a clock-sync exchange. A protocol 1 server answers neither,
 so the app silently logs `-1` in `uplink_one_way_ms` and `clock_sync_rtt_ms` and

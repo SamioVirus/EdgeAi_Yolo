@@ -919,6 +919,7 @@ class MainActivity : ComponentActivity() {
                 format(response.socketWriteFlushMs),
                 format(response.uplinkOneWayMs),
                 format(response.clockSyncRttMs),
+                response.clockSyncAgeMs,
                 format(response.uploadAckMs),
                 format(response.serverRecvSpanMs),
                 format(response.timeToFirstResponseByteMs),
@@ -1413,7 +1414,7 @@ private const val SESSION_CSV_HEADER =
         "camera,host,port,send_fps,imgsz,conf,jpeg_quality," +
         "send_long_edge,source_width,source_height,sent_width,sent_height,jpeg_bytes," +
         "camera_to_analysis_ms,encode_ms,network_executor_queue_ms,socket_write_flush_ms," +
-        "uplink_one_way_ms,clock_sync_rtt_ms,upload_ack_ms,server_recv_span_ms," +
+        "uplink_one_way_ms,clock_sync_rtt_ms,clock_sync_age_ms,upload_ack_ms,server_recv_span_ms," +
         "time_to_first_response_byte_ms,post_ack_to_first_byte_ms,response_read_ms," +
         "request_response_ms,total_ms,capture_to_result_ms,face_count,state," +
         "jpeg_decode_ms,model_queue_ms,predict_ms,response_build_ms,server_process_ms," +
@@ -1430,6 +1431,15 @@ private const val PROBE_REPEATS = 5
 
 /** Fixed so a randomised run is still reproducible. Recorded in the CSV header. */
 private const val PROBE_SEED = 20260728L
+
+/**
+ * How long a clock offset is trusted before re-syncing.
+ *
+ * Two free-running oscillators drift apart, so the uncertainty band from the
+ * initial sync does not cover a five-minute run. Re-syncing keeps the band
+ * honest; clock_sync_age_ms records how stale the offset was for each frame.
+ */
+private const val CLOCK_RESYNC_INTERVAL_MS = 60_000L
 
 private const val PROBE_CSV_HEADER =
     "sample,request_kb,response_kb,idle_gap_ms,actual_idle_ms,socket_write_flush_ms," +
@@ -1527,6 +1537,8 @@ private data class InferenceResponse(
     val uplinkOneWayMs: Double,
     /** Round trip of the best clocksync sample. Bounds the one-way error. */
     val clockSyncRttMs: Double,
+    /** Age of that sync when this frame was sent. Drift grows with it. */
+    val clockSyncAgeMs: Long,
     /**
      * Server-side first-byte to last-byte span. Shows whether the payload
      * arrived in one burst or spread out; it is not the uplink duration.
@@ -1577,6 +1589,21 @@ private class FaceFlagSocket(
     /** RTT of that best sample. One-way uncertainty is roughly half this. */
     private var clockSyncRttMs = -1.0
 
+    /**
+     * Whether [clockOffsetNs] is meaningful.
+     *
+     * Critical: the two clocks have unrelated arbitrary epochs, so applying an
+     * unset offset does not degrade the one-way figure, it produces nonsense
+     * that can still be positive and therefore still look like a real reading.
+     * Nothing may use the offset unless this is true.
+     */
+    private var clockSynced = false
+
+    /** elapsedRealtime of the last successful sync, for drift accounting. */
+    private var clockSyncAtMs = 0L
+
+    private var capabilities: Set<String> = emptySet()
+
     fun connect(): ServerInfo {
         close()
         val newSocket = socketFactory.createSocket() as Socket
@@ -1592,12 +1619,39 @@ private class FaceFlagSocket(
         if (!response.optBoolean("ok", false)) {
             throw IOException(response.optString("error", "Remote server ping failed"))
         }
-        syncClock()
+
+        capabilities = buildSet {
+            response.optJSONArray("capabilities")?.let { array ->
+                for (i in 0 until array.length()) add(array.optString(i))
+            }
+        }
+
+        if (capabilities.contains("clocksync")) {
+            // The endpoint says it supports this, so a failure here is a real
+            // fault rather than an old server. Refuse the connection instead of
+            // running a session whose headline measurement is silently absent.
+            if (!syncClock()) {
+                throw IOException(
+                    "$host:$port advertises clocksync but the handshake failed. " +
+                        "One-way latency cannot be measured against this endpoint."
+                )
+            }
+        }
         return ServerInfo(
             device = response.optString("device", "unknown"),
             model = response.optString("model", "unknown")
         )
     }
+
+    /** Re-sync if the offset has aged past [maxAgeMs]. Safe to call between frames. */
+    private fun resyncIfStale(maxAgeMs: Long) {
+        if (!capabilities.contains("clocksync")) return
+        if (clockSynced && SystemClock.elapsedRealtime() - clockSyncAtMs < maxAgeMs) return
+        syncClock()
+    }
+
+    private fun clockSyncAgeMs(): Long =
+        if (clockSynced) SystemClock.elapsedRealtime() - clockSyncAtMs else -1L
 
     /**
      * NTP-style clock offset estimation over the already-open socket.
@@ -1611,8 +1665,10 @@ private class FaceFlagSocket(
      * is bounded by about half the round trip. Keeping the lowest-RTT sample of
      * several is the standard way to minimise that, since a fast sample is the
      * one least distorted by queueing in either direction.
+     *
+     * Returns whether a usable offset was obtained.
      */
-    fun syncClock(samples: Int = 9) {
+    fun syncClock(samples: Int = 9): Boolean {
         var bestRttNs = Long.MAX_VALUE
         var bestOffsetNs = 0L
         repeat(samples) {
@@ -1630,13 +1686,13 @@ private class FaceFlagSocket(
                 bestOffsetNs = ((t2 - t1) + (t3 - t4)) / 2
             }
         }
-        if (bestRttNs != Long.MAX_VALUE) {
-            clockOffsetNs = bestOffsetNs
-            clockSyncRttMs = bestRttNs / 1_000_000.0
-        }
+        if (bestRttNs == Long.MAX_VALUE) return false
+        clockOffsetNs = bestOffsetNs
+        clockSyncRttMs = bestRttNs / 1_000_000.0
+        clockSyncAtMs = SystemClock.elapsedRealtime()
+        clockSynced = true
+        return true
     }
-
-    fun clockSyncRtt(): Double = clockSyncRttMs
 
     /**
      * Two-phase request.
@@ -1660,6 +1716,10 @@ private class FaceFlagSocket(
             .put("imgsz", imgsz)
             .put("conf", conf)
             .put("want_ack", true)
+        // Between frames, never mid-measurement. The offset drifts as the two
+        // oscillators diverge, so a sync taken once at connect does not stay
+        // valid across a five-minute run.
+        resyncIfStale(CLOCK_RESYNC_INTERVAL_MS)
         val startNs = System.nanoTime()
         send(request, jpegBytes)
         val writeFlushNs = System.nanoTime()
@@ -1688,7 +1748,11 @@ private class FaceFlagSocket(
             model = response.optString("model", "unknown"),
             socketWriteFlushMs = (writeFlushNs - startNs) / 1_000_000.0,
             uploadAckMs = if (sawAck) (ack.doneNs - startNs) / 1_000_000.0 else -1.0,
-            uplinkOneWayMs = if (sawAck) {
+            // Requires BOTH the ack and a valid clock offset. Without a real
+            // sync the two epochs are unrelated, and the subtraction yields a
+            // meaningless value that can still be positive -- i.e. one that
+            // looks like a reading. Report nothing rather than that.
+            uplinkOneWayMs = if (sawAck && clockSynced) {
                 val serverRecvNs = ack.header.optLong("recv_last_byte_ns", 0L)
                 if (serverRecvNs != 0L) {
                     ((serverRecvNs - clockOffsetNs) - startNs) / 1_000_000.0
@@ -1698,7 +1762,8 @@ private class FaceFlagSocket(
             } else {
                 -1.0
             },
-            clockSyncRttMs = clockSyncRttMs,
+            clockSyncRttMs = if (clockSynced) clockSyncRttMs else -1.0,
+            clockSyncAgeMs = clockSyncAgeMs(),
             serverRecvSpanMs = if (sawAck) ack.header.optDouble("payload_recv_ms", -1.0) else -1.0,
             timeToFirstResponseByteMs = (result.firstByteNs - startNs) / 1_000_000.0,
             postAckToFirstByteMs = if (sawAck) {

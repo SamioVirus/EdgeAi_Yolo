@@ -76,8 +76,20 @@ rtt    = (t4 - t1) - (t3 - t2)
 uplink_one_way_ms = (server_last_byte_stamp - offset) - client_send_stamp
 ```
 
+This spans the start of the phone's send call to completion of the server's
+userspace read. It is an **application-level estimate, not radio latency and not
+exact.**
+
 The estimate assumes the path is roughly symmetric, so **the residual error is
-bounded by about half the sync RTT**, logged per row as `clock_sync_rtt_ms`.
+approximately half the sync RTT**, logged per row as `clock_sync_rtt_ms`. Treat
+that as approximate synchronisation uncertainty rather than a hard bound: it
+also absorbs scheduling and timestamp noise at both ends.
+
+Two free-running oscillators also drift apart, so a single sync at connect does
+not stay valid across a long run. The client re-syncs every 60 seconds between
+frames, and `clock_sync_age_ms` records how stale the offset was for each row.
+If a run shows large ages, the offset was not being refreshed and the band
+should be widened accordingly.
 Always quote the number with that bound: on a 5 ms lab path it is ±2.5 ms, which
 is irrelevant against a 100 ms measurement; on a 30 ms cloud path it is ±15 ms,
 still small against 700 ms. If a run ever shows a one-way figure comparable to
@@ -89,7 +101,8 @@ not be quoted precisely.
 | Column | Meaning |
 | --- | --- |
 | `upload_ack_ms` | Send start until the ack is fully read. **Upper bound on uplink**, not uplink — it also contains server receive, ack construction and ack downlink. |
-| `clock_sync_rtt_ms` | RTT of the best clocksync sample. Halve it for the one-way uncertainty. |
+| `clock_sync_rtt_ms` | RTT of the best clocksync sample. Halve it for the approximate one-way uncertainty. `-1` if never synced. |
+| `clock_sync_age_ms` | How old the clock offset was when this frame was sent. `-1` if never synced. |
 | `server_recv_span_ms` | Server-side first-byte to last-byte span. |
 | `time_to_first_response_byte_ms` | Send start until the first result byte is readable. |
 | `post_ack_to_first_byte_ms` | Ack received until the first result byte: server work plus first-byte downlink. |
@@ -157,9 +170,14 @@ identical socket path on a monotonic schedule, dropping rather than queueing.
 both happened during preparation. `source_filename` is in the header block.
 
 The point is comparability: the same clip produces byte-identical payloads on
-every run, so a local run and a cloud run differ only in the path. Verified on
-device — two runs of the same clip gave zero `jpeg_bytes` mismatches across all
-overlapping `video_frame_index` values.
+every run, removing the camera, scene, lighting and encoder as variables.
+Verified on device — two runs of the same clip gave zero `jpeg_bytes` mismatches
+across all overlapping `video_frame_index` values.
+
+It does not follow that two endpoints differ only in the network. A difference
+between them covers the whole path *and* the backend: relay, server hardware,
+server configuration, model build and load. Treat it as a network comparison
+only once both endpoints are verified to terminate on the same configuration.
 
 The selection is held in memory, so re-pick the file after an app restart.
 

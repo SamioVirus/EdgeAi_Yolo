@@ -1,6 +1,52 @@
 # Validation Record
 
-Validated on June 24, 2026.
+## 1.1.1 — July 28, 2026
+
+Same phone (Samsung SM-F741U), server on `cuda:0`, over an adb reverse tunnel
+rather than the lab network. Transport figures from this run are therefore not
+representative of 5G; the phone-side and server-side figures are real.
+
+### Passed
+
+- Clean build; Python syntax checks on all three server files.
+- Protocol v2 end to end: ping, clocksync, two-phase `upload_ack`, echo, and
+  v1 compatibility (a client omitting `want_ack` still gets a single result).
+- Clock sync on loopback returned offset `0.002 ms`, as it must on one host.
+- Cross-machine one-way: `9.25 ms ±2.03` for a 9.3 KB payload, correctly below
+  the `13.95 ms` upload-to-ack upper bound.
+- CSV integrity: 52 columns, zero header/row mismatches across four runs.
+- `network_executor_queue_ms` median `0.21 ms`, p95 `1.17 ms` — measured, not
+  asserted.
+- Encode `11.5 ms` at 640x480 and `5.5 ms` at 320x240, against `57 ms` in July.
+- Payload `22.1 KB` at 640x480, `7.1 KB` at 320x240.
+- Video replay determinism: two runs of one clip, zero `jpeg_bytes` mismatches
+  across all 67 overlapping `video_frame_index` values.
+- Transport probe produced a usable fit and detected an idle-dependent effect.
+- `smoke_test.py` correctly accepts a protocol 2 endpoint (exit 0) and rejects a
+  protocol 1 endpoint (exit 1), naming the missing capabilities and reporting
+  the failed echo.
+- Kit APK installs from clean and reports `versionName 1.1.1`.
+
+### Not verified on device
+
+- **App-side rejection of an endpoint that advertises `clocksync` but fails it.**
+  The guard is implemented and the build passes, but the runtime check could not
+  be completed because the phone was locked. Reproduce by pointing the app at an
+  endpoint whose ping lists `clocksync` while the handshake errors; the app must
+  refuse the connection rather than report a one-way number.
+- Clock drift behaviour across a full five-minute run. Re-sync is implemented at
+  a 60-second interval with `clock_sync_age_ms` logged per row, but a long run
+  has not been measured.
+
+### Still not proven
+
+The 5G lab route remains untested from this location, unchanged from below.
+The transport numbers above came from an adb tunnel and say nothing about radio
+behaviour.
+
+---
+
+## 1.0.0 — June 24, 2026
 
 ## Tested Configuration
 

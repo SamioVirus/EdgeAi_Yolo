@@ -4,7 +4,7 @@
 it covers install, configure and test for both sides in one document. The
 role-split guides below are for when two different people are involved.
 
-This kit has two independent roles. **Both sides must be at 1.1.0 / protocol 2.**
+This kit has two independent roles. **Both sides must be at 1.1.1 / protocol 2.**
 
 The measurement this round exists to produce is one-way phone-to-DGX latency,
 and it requires the app and the server to cooperate. A mismatched pair still
@@ -16,7 +16,7 @@ column empty. Check versions before testing, not afterwards.
 Open `BARUCH_TEST_GUIDE.md` and install:
 
 ```text
-edgeai-yolo-1.1.0-test.apk
+edgeai-yolo-1.1.1-test.apk
 ```
 
 Uninstall any earlier EdgeAI YOLO first; both builds share a name.

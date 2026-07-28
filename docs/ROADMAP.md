@@ -153,8 +153,10 @@ Run in this order. Each step is cheap and each one removes a variable.
 4. **Session at `send_long_edge=320`, quality 65.** Compare `uplink_one_way_ms`
    and `jpeg_bytes`.
 5. **Video replay of one fixed clip**, local then cloud. Byte-identical payloads
-   on both, so the two runs differ only in the path. This is the cleanest
-   local-vs-cloud comparison available and it removes the scene entirely.
+   on both, which removes camera, scene, lighting and encoder. The residual
+   difference is path *plus* backend — relay, hardware, configuration, model
+   build, load — so it is a network comparison only if both endpoints are
+   confirmed to terminate on the same server configuration.
 6. **Cloud path repeat.** Note that the July "cloud" endpoint was
    `172.24.100.5:9000` — the same private lab address as local, so that traffic
    was relayed rather than going direct. Trace that relay before attributing its

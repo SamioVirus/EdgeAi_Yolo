@@ -1,26 +1,26 @@
 # Internal Test Kit
 
-## Current: 1.1.0
+## Current: 1.1.1
 
 Download:
 
 ```text
-EdgeAi_Yolo_Baruch_Test_Kit_1.1.0.zip
+EdgeAi_Yolo_Baruch_Test_Kit_1.1.1.zip
 ```
 
 ZIP SHA-256:
 
 ```text
-4294bb06c2f1a8168a0953ed9b383df6e7ec050e0289d9ad8e5c91cd9f82fd48
+78d32b43a06ad825bb470db5ddc151b7554be68ad861e397674e201840284e3a
 ```
 
 APK SHA-256 inside the ZIP:
 
 ```text
-301e03300fb361253e113eeebb7b537e666fa54651c88246e522c46de3cbae91
+b320d4261609cd1e01e3f7391aa37508cc20a7fe6c70edbeef979ab448378f5d
 ```
 
-**The DGX server must be updated to protocol 2 as well.** 1.1.0 measures one-way
+**The DGX server must be updated to protocol 2 as well.** 1.1.1 measures one-way
 phone-to-DGX latency, which needs both sides. Against an older server the app
 still runs and still detects faces, but logs `-1` for that measurement. The
 server files are in `DGX_server/` inside the ZIP, or `server/` in the repo.

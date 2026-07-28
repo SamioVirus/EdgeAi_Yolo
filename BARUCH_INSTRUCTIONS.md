@@ -2,14 +2,14 @@
 
 Everything for the 5G session in one place: DGX side, phone side, and the runs.
 
-Version **1.1.0 / protocol 2**. Both sides must match — see step 0.
+Version **1.1.1 / protocol 2**. Both sides must match — see step 0.
 
 Everything downloads directly from GitHub. No archive attachment needed.
 
 **Repository:** https://github.com/SamioVirus/EdgeAi_Yolo
 
 **Phone APK** — download from the release page:
-https://github.com/SamioVirus/EdgeAi_Yolo/releases/tag/v1.1.0
+https://github.com/SamioVirus/EdgeAi_Yolo/releases/tag/v1.1.1
 
 **DGX server** — clone, or download the files individually:
 
@@ -125,11 +125,13 @@ Each must print:
 
 ```text
 Server ready: protocol=2 ... capabilities=upload_ack,clocksync,echo
-127.0.0.1:8900 supports the one-way uplink measurement.
+127.0.0.1:8900 is ready: one-way measurement and probe both work.
 ```
 
-If capabilities are missing, the smoke test exits non-zero and says so. Fix that
-endpoint before testing it.
+The smoke test also performs a real echo request rather than trusting the
+advertisement, since a relay can forward a ping and still mishandle probe
+traffic. If anything is missing or broken it exits non-zero and names it. Fix
+that endpoint before testing it.
 
 **Check each port separately.** `8900` answering correctly says nothing about
 `9000`: a relay or proxy in front of one port can be forwarding to a different
@@ -172,8 +174,8 @@ Record both: the ping for the lab's reference, the probe for the comparison.
 ## 6. Install
 
 1. On the phone, open
-   https://github.com/SamioVirus/EdgeAi_Yolo/releases/tag/v1.1.0
-   and download `edgeai-yolo-1.1.0-test.apk`.
+   https://github.com/SamioVirus/EdgeAi_Yolo/releases/tag/v1.1.1
+   and download `edgeai-yolo-1.1.1-test.apk`.
 2. **Uninstall any earlier EdgeAI YOLO first.** Both builds are called EdgeAI
    YOLO, and mixing them is easy to do and hard to spot in the data afterwards.
 3. Open the APK from Files or Downloads.
@@ -299,10 +301,16 @@ Then:
 
 Re-pick the file if you restart the app; the selection is not saved.
 
-Why this matters: both runs send **byte-identical payloads**, so a local run and
-a cloud run differ only in the network path. The camera, the scene and the
-lighting are removed entirely. This is the strongest local-vs-cloud evidence
-available from the app.
+Why this matters: both runs send **byte-identical payloads**, which removes the
+camera, the scene, the lighting and the encoder as variables. That is the
+strongest local-vs-cloud evidence the app can produce.
+
+Be careful what you conclude from it, though. A difference between the two ports
+is the **whole path plus the backend** — network, relay, server hardware, server
+configuration, model build and current load. It is only a clean network
+comparison if both ports are confirmed to terminate on the same server
+configuration. Worth checking, given the July "cloud" endpoint was the same
+private lab address as local and so was clearly relayed.
 
 Sanity check: `state` should flip to `FACE_PRESENT` around `source_video_ms`
 10000 and back around 20000.
@@ -366,6 +374,6 @@ Full column reference: `LATENCY_METRICS.md`.
 | 10 | Transport probe, both ports | Isolates the path with no camera, no model |
 | 11 | Live camera, long edge `0` | Comparable to July 10 |
 | 12 | Live camera, long edge `320`, quality `65` | Tests the payload hypothesis |
-| 13 | Video replay, both ports | Identical bytes; only the path differs |
+| 13 | Video replay, both ports | Identical bytes; removes camera and scene |
 
 Steps 10 and 13 are the ones that isolate the path. Please do not skip them.
