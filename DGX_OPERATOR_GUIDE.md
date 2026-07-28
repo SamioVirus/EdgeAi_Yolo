@@ -80,8 +80,27 @@ python smoke_test.py 127.0.0.1 --port 8900
 Expected output:
 
 ```text
-Server ready: protocol=1 model=yolov10n-face.pt device=cuda:0
+Server ready: protocol=2 model=yolov10n-face.pt device=cuda:0
 ```
+
+**If it says `protocol=1`, stop and update the server files.** The phone app
+measures one-way phone-to-DGX latency by asking the server for an upload
+acknowledgement and a clock-sync exchange. A protocol 1 server answers neither,
+so the app silently logs `-1` in `uplink_one_way_ms` and `clock_sync_rtt_ms` and
+the main number the session exists to produce is simply absent from the CSV.
+
+The app still runs and still records everything else, which is exactly why this
+is worth checking up front rather than discovering it in the data afterwards.
+
+To update from the compact ZIP, replace `face_flag_server.py`, `face_flag_tcp.py`
+and `PROTOCOL.md` from `DGX_server/`. From the Git repository:
+
+```bash
+cd EdgeAi_Yolo && git pull
+```
+
+Protocol 2 is backward compatible: an older phone app that does not request an
+acknowledgement still works against this server unchanged.
 
 ## 5. Give Baruch the Endpoint
 

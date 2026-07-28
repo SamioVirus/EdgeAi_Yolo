@@ -2,20 +2,47 @@
 
 ## What You Receive
 
-- `edgeai-yolo-1.0.0-test.apk`
+- `edgeai-yolo-1.1.0-test.apk`
 - DGX server IP address
 - Server port, normally `8900`
 
 You do not need Expo Go, Node.js, Android Studio, Python, or this repository.
 
+## 0. Before You Start: Version Check
+
+The app and the DGX server must both be at version 1.1.0 / protocol 2. The main
+number this session exists to produce — one-way phone-to-DGX latency — needs
+both sides. An older server still accepts everything and still returns face
+results, so a mismatch does not look like a failure; the number is just missing.
+
+Ask the DGX operator to confirm their smoke test prints:
+
+```text
+Server ready: protocol=2 model=yolov10n-face.pt device=cuda:0
+```
+
+Then, once you have started a run, confirm the app's first metrics line shows a
+real number and not `n/a`:
+
+```text
+PHONE -> DGX one way 9.25 ms (+/-2.03)
+```
+
+If it says `n/a`, the server is still on protocol 1. Stop and tell the operator;
+carrying on will produce a CSV with `-1` in the column that matters.
+
 ## 1. Install the App
 
-1. Copy or download `edgeai-yolo-1.0.0-test.apk` onto the Android phone.
+1. Copy or download `edgeai-yolo-1.1.0-test.apk` onto the Android phone.
 2. Open the APK from the phone's Files or Downloads app.
 3. If Android blocks the install, allow **Install unknown apps** for that Files
    or browser app, then retry.
-4. Open **EdgeAI YOLO**.
-5. Allow camera access when Android asks.
+4. If an older EdgeAI YOLO is already installed, uninstall it first. Both builds
+   are called EdgeAI YOLO and the CSV records the version, so mixing them is
+   easy to do and hard to spot afterwards.
+5. Open **EdgeAI YOLO**.
+6. Allow camera access when Android asks. Video replay does not need the camera,
+   but the live-camera runs do.
 
 ## 2. Run the Wi-Fi/LAN Setup Check First
 
