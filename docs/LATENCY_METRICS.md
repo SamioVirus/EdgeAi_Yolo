@@ -62,8 +62,10 @@ once per device before trusting it.
 
 ### The headline number: `uplink_one_way_ms`
 
-**Frame leaves the phone → last byte lands on the DGX.** This is the number the
-edge story rests on, and it is the only column that measures it.
+**Phone-to-DGX application uplink latency.** The timer starts when the phone
+begins sending the frame and ends when the DGX application completes its
+userspace read. These are the transport boundaries the deployed inference
+system actually experiences.
 
 It requires knowing the offset between the two clocks, which the client
 establishes with an NTP-style exchange on the already-open socket at connect
@@ -76,32 +78,43 @@ rtt    = (t4 - t1) - (t3 - t2)
 uplink_one_way_ms = (server_last_byte_stamp - offset) - client_send_stamp
 ```
 
-This spans the start of the phone's send call to completion of the server's
-userspace read. It is an **application-level estimate, not radio latency and not
-exact.**
+Report the measured distribution as the result:
 
-The estimate assumes the path is roughly symmetric, so **the residual error is
-approximately half the sync RTT**, logged per row as `clock_sync_rtt_ms`. Treat
-that as approximate synchronisation uncertainty rather than a hard bound: it
-also absorbs scheduling and timestamp noise at both ends.
+```text
+Phone-to-DGX application uplink: p50 9.3 ms, p95 12.1 ms
+```
+
+### Synchronization quality
+
+`clock_sync_rtt_ms` records the round trip of the lowest-RTT synchronization
+sample. Half of that RTT is the maximum directional ambiguity in the offset
+estimate at synchronization time. It is a supporting synchronization-quality
+diagnostic, not a statistical error bar on `uplink_one_way_ms` and not the
+observed frame-to-frame variance.
+
+Report it separately:
+
+```text
+Clock sync: RTT 4.1 ms; maximum directional offset ambiguity at sync 2.1 ms
+```
 
 Two free-running oscillators also drift apart, so a single sync at connect does
 not stay valid across a long run. The client re-syncs every 60 seconds between
 frames, and `clock_sync_age_ms` records how stale the offset was for each row.
-If a run shows large ages, the offset was not being refreshed and the band
-should be widened accordingly.
-Always quote the number with that bound: on a 5 ms lab path it is ±2.5 ms, which
-is irrelevant against a 100 ms measurement; on a 30 ms cloud path it is ±15 ms,
-still small against 700 ms. If a run ever shows a one-way figure comparable to
-`clock_sync_rtt_ms / 2`, the measurement is at its resolution limit and should
-not be quoted precisely.
+If the synchronization diagnostic is large relative to the edge-versus-cloud
+difference, treat that comparison as inconclusive rather than over-precision.
+
+Measurement boundary: this is intentionally an application-path measurement.
+It includes the transport behavior experienced by the deployed application; it
+does not claim to isolate modem-only air-interface latency. That narrower
+attribution requires modem or RAN-side telemetry.
 
 ### Supporting columns
 
 | Column | Meaning |
 | --- | --- |
 | `upload_ack_ms` | Send start until the ack is fully read. **Upper bound on uplink**, not uplink — it also contains server receive, ack construction and ack downlink. |
-| `clock_sync_rtt_ms` | RTT of the best clocksync sample. Halve it for the approximate one-way uncertainty. `-1` if never synced. |
+| `clock_sync_rtt_ms` | RTT of the best clocksync sample. Report separately as synchronization quality; half is the maximum directional offset ambiguity at synchronization, not latency variance. `-1` if never synced. |
 | `clock_sync_age_ms` | How old the clock offset was when this frame was sent. `-1` if never synced. |
 | `server_recv_span_ms` | Server-side first-byte to last-byte span. |
 | `time_to_first_response_byte_ms` | Send start until the first result byte is readable. |
@@ -185,8 +198,9 @@ The selection is held in memory, so re-pick the file after an app restart.
 
 1. Check `network_executor_queue_ms` is near zero. If it is not, there is a real
    app-side queue and everything downstream is suspect.
-2. Read `uplink_one_way_ms` with its `clock_sync_rtt_ms / 2` bound. That is the
-   phone-to-DGX distance.
+2. Report the p50 and p95 of `uplink_one_way_ms` as phone-to-DGX application
+   uplink latency. Report `clock_sync_rtt_ms` separately as synchronization
+   quality; do not present half of it as a statistical `±` error bar.
 3. Split the rest: `post_ack_to_first_byte_ms` (server plus first-byte downlink,
    cross-check against `server_process_ms`) and `response_read_ms` (body read).
 4. Compare `uplink_one_way_ms` against `jpeg_bytes`. If time scales with size,

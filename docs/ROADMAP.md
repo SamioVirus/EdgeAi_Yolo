@@ -56,14 +56,15 @@ one-way uplink is what makes or breaks the argument for edge compute.
 Nothing in schema 2's first cut actually measured it. `upload_ack_ms` is an
 upper bound (it includes the ack coming back), and `server_recv_span_ms` is a
 lower bound that excludes everything before the first byte. `uplink_one_way_ms`
-now measures it directly via a clock-offset handshake, with an explicit
-uncertainty of about half `clock_sync_rtt_ms`. Quote it with that bound.
+now measures phone-to-DGX application uplink via a clock-offset handshake.
+Report its p50/p95 as the result and report `clock_sync_rtt_ms` separately as
+synchronization quality.
 
 ## Phase 1 — Instrument (done)
 
 - Protocol v2 with a two-phase `upload_ack`, splitting uplink from processing.
-- Clocksync handshake yielding `uplink_one_way_ms`, an application-level
-  one-way estimate reported with an explicit uncertainty band.
+- Clocksync handshake yielding `uplink_one_way_ms`, reported as phone-to-DGX
+  application uplink latency with separate synchronization-quality fields.
 - Full client and server metric split. See `LATENCY_METRICS.md`.
 - Source and sent frame dimensions logged.
 - Per-row skip deltas alongside the cumulative counters.
@@ -162,8 +163,11 @@ Run in this order. Each step is cheap and each one removes a variable.
    was relayed rather than going direct. Trace that relay before attributing its
    cost to the air interface.
 
-Report **`uplink_one_way_ms` ± `clock_sync_rtt_ms`/2** as the headline, with
-`capture_to_result_ms` beside it for the full user-visible picture.
+Report the **p50 and p95 of `uplink_one_way_ms`** as phone-to-DGX application
+uplink latency, with `capture_to_result_ms` beside it for the full user-visible
+picture. Report `clock_sync_rtt_ms` separately; half of it is directional
+clock-offset ambiguity at synchronization, not a statistical error bar on the
+latency distribution.
 
 ## Recommended clip
 
