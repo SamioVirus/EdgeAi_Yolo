@@ -12,8 +12,10 @@ representative of 5G; the phone-side and server-side figures are real.
 - Protocol v2 end to end: ping, clocksync, two-phase `upload_ack`, echo, and
   v1 compatibility (a client omitting `want_ack` still gets a single result).
 - Clock sync on loopback returned offset `0.002 ms`, as it must on one host.
-- Cross-machine one-way: `9.25 ms ±2.03` for a 9.3 KB payload, correctly below
-  the `13.95 ms` upload-to-ack upper bound.
+- Cross-machine application uplink: `9.25 ms` for a 9.3 KB payload, with
+  clock-sync RTT `4.06 ms` and maximum directional offset ambiguity `2.03 ms`
+  recorded separately. The result was correctly below the `13.95 ms`
+  upload-to-ack upper bound.
 - CSV integrity: 52 columns, zero header/row mismatches across four runs.
 - `network_executor_queue_ms` median `0.21 ms`, p95 `1.17 ms` — measured, not
   asserted.
@@ -26,17 +28,15 @@ representative of 5G; the phone-side and server-side figures are real.
   protocol 1 endpoint (exit 1), naming the missing capabilities and reporting
   the failed echo.
 - Kit APK installs from clean and reports `versionName 1.1.1`.
-
-### Not verified on device
-
-- **App-side rejection of an endpoint that advertises `clocksync` but fails it.**
-  The guard is implemented and the build passes, but the runtime check could not
-  be completed because the phone was locked. Reproduce by pointing the app at an
-  endpoint whose ping lists `clocksync` while the handshake errors; the app must
-  refuse the connection rather than report a one-way number.
-- Clock drift behaviour across a full five-minute run. Re-sync is implemented at
-  a 60-second interval with `clock_sync_age_ms` logged per row, but a long run
-  has not been measured.
+- Physical-phone failure path: an endpoint advertising `clocksync` but failing
+  all nine handshake samples was rejected with a clear connection error. The
+  endpoint received zero inference requests, so no invalid one-way value or
+  session data escaped.
+- Physical-phone resynchronization path: one persistent TCP connection carried
+  nine initial clocksync samples, more than 1,000 inference frames and two
+  further nine-sample synchronizations at 60-second intervals.
+- The resynchronization run saved 1,057 rows with 53 columns and zero malformed
+  rows. `clock_sync_age_ms` reset twice and never exceeded 59,937 ms.
 
 ### Still not proven
 

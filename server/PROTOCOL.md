@@ -109,11 +109,15 @@ application-level one-way estimate:
 uplink_one_way_ms = (recv_last_byte_ns - offset - client_send_ns) / 1e6
 ```
 
-This spans from the start of the client's send call to completion of the
-server's read. It is **not** radio latency and not exact: it inherits the
-path-symmetry assumption of the offset estimate plus scheduling and timestamp
-noise on both ends. Always report it as
-`uplink_one_way_ms ± clock_sync_rtt_ms / 2`.
+This is the protocol's **phone-to-DGX application uplink latency** boundary:
+client send-call start through server userspace-read completion. Report its
+p50/p95 as the measured result.
+
+Report `clock_sync_rtt_ms` separately as synchronization quality. Half of that
+RTT is the maximum directional ambiguity in the offset estimate at
+synchronization time; it is not a statistical error bar on the latency
+distribution. Isolating modem-only air-interface latency requires modem or
+RAN-side telemetry and is outside this application protocol.
 
 `payload_recv_ms` runs from the first byte of the length prefix to the last
 payload byte. It is **not** the uplink duration — it starts only once the first

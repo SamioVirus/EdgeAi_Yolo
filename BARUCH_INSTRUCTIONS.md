@@ -44,22 +44,33 @@ both `8900` and `9000` if you are doing the cloud comparison. A relay in front
 of one port can be running a different build from the other. Checks are in
 steps 3 and 8.
 
-### What the number is, and is not
+### What we measure
 
-`uplink_one_way_ms` measures from the start of the phone's send call to the
-completion of the DGX's userspace read, using a measured clock offset between
-the two machines.
+The headline metric is **phone-to-DGX application uplink latency**:
+`uplink_one_way_ms`. It starts when the phone begins sending a frame and ends
+when the DGX application has completed reading that frame. Those are the
+boundaries the deployed inference system actually experiences.
 
-It is an **application-level estimate, not radio latency and not exact**. The
-offset estimate assumes the path is roughly symmetric, and both ends add
-scheduling and timestamp noise. Always report it with its band:
+The phone and DGX align their clocks with a nine-sample NTP-style exchange on
+the same persistent TCP connection used for inference. The client keeps the
+lowest-RTT sample and refreshes the clock offset every 60 seconds.
+
+Report the measured latency distribution first, with clock synchronization as
+a separate quality diagnostic:
 
 ```text
-uplink_one_way_ms ± clock_sync_rtt_ms / 2
+Phone-to-DGX application uplink: p50 9.3 ms, p95 12.1 ms
+Clock sync: RTT 4.1 ms; maximum directional offset ambiguity at sync 2.1 ms
+End to end: p50 <value> ms, p95 <value> ms
 ```
 
-Both values are in every CSV row and on screen. Quoting the figure without the
-band overstates what the app can see.
+`clock_sync_rtt_ms / 2` is not a statistical error bar on the latency result.
+It is the maximum directional ambiguity in the clock-offset estimate at the
+time of synchronization. Frame-to-frame behavior belongs in p50/p95.
+
+Methodology boundary: this is deliberately an application-path measurement,
+not a modem-only air-interface measurement. Isolating radio scheduling alone
+requires modem or RAN-side telemetry.
 
 ---
 
@@ -209,11 +220,16 @@ problems, which otherwise look identical.
 2. Tap **Start**.
 3. Confirm you see: `connected`, the model name and NVIDIA device,
    `FACE_PRESENT` / `FACE_NOT_PRESENT` tracking correctly, and moving numbers.
-4. **Confirm the top metrics line shows a real number and a band:**
+4. **Confirm the top metrics line shows a real uplink number and a clock-sync
+   diagnostic:**
 
 ```text
 PHONE -> DGX one way 9.25 ms (+/-2.03)
 ```
+
+The compact `+/-` value on screen is half the latest clock-sync RTT. Treat it
+as synchronization quality, not as observed latency variance or a confidence
+interval.
 
 If it says `n/a`, that endpoint lacks clocksync. Stop, fix step 2 for that
 endpoint, restart. Repeat this check after switching to port `9000`.
@@ -330,9 +346,13 @@ Export after every run.
 
 **The headline:**
 
-- `uplink_one_way_ms` — phone send call start to DGX read completion. An
-  application-level estimate, not radio latency. **Always quote it as
-  `uplink_one_way_ms ± clock_sync_rtt_ms / 2`**; both columns are in every row.
+- `uplink_one_way_ms` — phone send-call start to DGX userspace-read completion.
+  Report its p50 and p95 as **phone-to-DGX application uplink latency**.
+- `clock_sync_rtt_ms` — synchronization quality. Report it separately; half of
+  it is the maximum directional clock-offset ambiguity at the latest sync, not
+  a statistical error bar on the latency distribution.
+- `clock_sync_age_ms` — age of the offset used for that row. The client refreshes
+  the offset every 60 seconds.
 
 **Supporting:**
 

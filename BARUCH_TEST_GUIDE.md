@@ -33,6 +33,11 @@ real number and not `n/a`:
 PHONE -> DGX one way 9.25 ms (+/-2.03)
 ```
 
+The compact `+/-` value is a clock-synchronization diagnostic: half the latest
+sync RTT. It is not the observed latency variance or a statistical confidence
+interval. Report p50/p95 for the latency result and keep synchronization
+quality separate.
+
 If it says `n/a`, that endpoint does not support clocksync. Stop and tell the
 operator; carrying on will produce a CSV with `-1` in the column that matters.
 Re-check after switching to port `9000`.
@@ -173,10 +178,16 @@ and 50 as well, and note the lighting.
 
 **The number this whole exercise exists to produce:**
 
-- `uplink_one_way_ms` — phone send-call start to DGX read completion. An
-  application-level estimate, **not radio latency and not exact**. Always quote
-  it as `uplink_one_way_ms ± clock_sync_rtt_ms / 2`. The app shows both live as
-  `PHONE -> DGX one way`. `clock_sync_age_ms` shows how stale the offset was.
+- `uplink_one_way_ms` — **phone-to-DGX application uplink latency**, from the
+  phone's send-call start to DGX userspace-read completion. Report p50 and p95.
+- `clock_sync_rtt_ms` — synchronization quality. Report it separately; half is
+  the maximum directional clock-offset ambiguity at the latest sync, not a
+  statistical error bar.
+- `clock_sync_age_ms` — age of the offset used for each row. The client refreshes
+  it every 60 seconds.
+
+This measures the application path the deployed system experiences. A
+modem-only air-interface measurement would require modem or RAN telemetry.
 
 Supporting values:
 
